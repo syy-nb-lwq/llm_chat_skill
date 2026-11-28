@@ -460,6 +460,22 @@ class MCPSource(ToolSourceBase):
             fut: asyncio.Future = loop.create_future()
             self._pending[request_id] = fut
 
+            # 读协程可能**先于**本请求读到 EOF 并退出:它退出时只会给当时
+            # `_pending` 里的 Future 打异常,刚登记的这个不在其中 ——
+            # 不额外检查的话请求方要干等满 read_timeout_s(实机表现为
+            # "连接早就断了,却还要等几十秒才报超时")。
+            pump = self._reader_task
+            if pump is not None and pump.done():
+                self._pending.pop(request_id, None)
+                raise ConnectionError(
+                    f"MCP 服务器 {self.source.name} 关闭了连接"
+                    + (
+                        f"; stderr: {' | '.join(self._stderr_tail[-3:])}"
+                        if self._stderr_tail
+                        else ""
+                    )
+                )
+
             request = {
                 "jsonrpc": "2.0",
                 "id": request_id,

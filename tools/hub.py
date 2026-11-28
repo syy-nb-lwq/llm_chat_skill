@@ -10,6 +10,7 @@ from tools.sources.base import SourceType, ToolSource, ToolSourceBase
 from core.events import EV_TOOL_CALL, EV_TOOL_RESULT
 from tools.validation import validate_params
 from core.exception_policy import downgrade
+from tools.builtin import ensure_builtin_tools
 
 
 @dataclass
@@ -219,6 +220,26 @@ class ToolHub:
         self.logger.info("ToolHub", f"unregistered tool {tool_name}")
         return True
 
+    @staticmethod
+    def _visible_to_current_agent(info: "ToolInfo") -> bool:
+        """按 visibility / owner_agent_id 判断当前智能体能否调用该工具。
+
+        没有执行上下文（CLI / 测试直调）时不拦截，保持旧行为。
+        """
+        vis = (info.visibility or "global").strip().lower()
+        if vis == "global":
+            return True
+        if not info.owner_agent_id:
+            # owner 没落下来就无法判定，宁可放行也不要误伤已有工具
+            return True
+        try:
+            from core.exec_context import current_agent_id
+
+            agent_id = current_agent_id()
+        except Exception:
+            agent_id = ""
+        return bool(agent_id) and agent_id == info.owner_agent_id
+
     async def call_tool(
         self,
         tool_name: str,
@@ -238,6 +259,16 @@ class ToolHub:
 
         started = _time.perf_counter()
         known = tool_name in self._tools
+
+        # 归属校验必须下沉到唯一执行入口 —— 只靠规划器裁剪工具表，
+        # 任何能构造工具名的路径都能绕过。
+        if known:
+            info = self._tools.get(tool_name)
+            if info is not None and not self._visible_to_current_agent(info):
+                return ToolResult(
+                    success=False,
+                    error=f"tool not visible to current agent: {tool_name}",
+                )
 
         # 调一个**不存在**的工具 —— 这是"能力缺口"的强信号
         # （agent 想要的能力还没有），要单独记，不能当普通工具失败统计，
@@ -461,122 +492,12 @@ def get_tool_hub() -> ToolHub:
     if _hub is None:
         _hub = ToolHub()
 
-    if not _builtin_tools_added and not _hub._initialized:
-        # 每个工具独立注册：原来三个放在一个 try 里，任一失败就跳过其余且标志不置位；
-        # 下次重试时已注册的那个抛"工具已存在"又被吞，导致后面两个永久缺失。
-        # 现在用 _register_if_absent 做幂等注册，部分失败后重试能补齐。
-        def _register_if_absent(tool_cls):
-            try:
-                inst = tool_cls()
-                if inst.name not in _hub._tools:
-                    _hub.register_python_tool(inst)
-            except Exception as exc:
-                downgrade(exc, where=f'tools/hub.py:register {tool_cls.__name__}')
-
-        try:
-            from tools.search import SearchTool
-            from tools.weather import WeatherTool
-            from tools.web_fetch import WebFetchTool
-
-            _register_if_absent(WeatherTool)
-            _register_if_absent(SearchTool)
-            _register_if_absent(WebFetchTool)
-            _builtin_tools_added = True
-        except Exception as exc:
-            downgrade(exc, where='tools/hub.py')
-        # 代码执行/脚本工具 —— 受 CODE_EXEC_ENABLED 控制。
-        # 这是**安全开关**:执行的是 LLM 生成的代码,对外服务前应当关掉
-        # 或换成容器隔离(见 tools/python_exec.py 顶部的安全模型说明)。
-        try:
-            from infra.config import config
-
-            if config.code_exec_enabled:
-                from tools.python_exec import PythonExecTool
-                from tools.script_writer import ListScriptsTool, WriteScriptTool
-
-                _hub.register_python_tool(
-                    PythonExecTool(timeout_s=config.code_exec_timeout_s)
-                )
-                _hub.register_python_tool(WriteScriptTool())
-                _hub.register_python_tool(ListScriptsTool())
-        except Exception as exc:
-            downgrade(exc, where='tools/hub.py')
-        # 文档工具 —— 读文档 + 定位锚点
-        try:
-            from tools.document import LocateDocumentTool, ReadDocumentTool
-
-            _hub.register_python_tool(ReadDocumentTool())
-            _hub.register_python_tool(LocateDocumentTool())
-        except Exception as exc:
-            downgrade(exc, where='tools/hub.py')
-        # 文件工具 —— 读任意文本文件(源码/配置/日志),上限 10MB
-        #
-        # 和 `read_document` 分开:文档工具做的是"解析成带锚点的结构",
-        # 这里做的是"把文件原样读出来",两者的失败原因和用法都不一样。
-        try:
-            from tools.file_read import ReadFileTool
-
-            _hub.register_python_tool(ReadFileTool())
-        except Exception as exc:
-            downgrade(exc, where='tools/hub.py')
-        # 元工具:让 agent 自己造工具(受 TOOL_CREATION_ENABLED 控制)
-        try:
-            from infra.config import config
-
-            if config.tool_creation_enabled:
-                from tools.meta_tools import (
-                    CreateToolTool,
-                    ListCreatedToolsTool,
-                    ReportCapabilityGapTool,
-                )
-
-                _hub.register_python_tool(CreateToolTool())
-                _hub.register_python_tool(ListCreatedToolsTool())
-                # 自诊断：让 agent 自己申报"我缺什么能力"
-                _hub.register_python_tool(ReportCapabilityGapTool())
-
-            if config.tool_repair_enabled:
-                from tools.meta_tools import RepairToolTool
-
-                _hub.register_python_tool(RepairToolTool())
-
-            # 工具健康度（任何时候都可查，和造工具无关）
-            try:
-                from tools.meta_tools import ToolHealthTool
-
-                _hub.register_python_tool(ToolHealthTool())
-            except Exception as exc:
-                downgrade(exc, where='tools/hub.py')
-            # 产物登记:把授权目录里已有的文件变成可下载产物
-            try:
-                from tools.artifact_publish import PublishArtifactTool
-
-                _hub.register_python_tool(PublishArtifactTool())
-            except Exception as exc:
-                downgrade(exc, where='tools/hub.py')
-            # 视频:探测 / 拼接(ffmpeg 由我们受控调用,python_exec 里的 subprocess 仍然禁)
-            try:
-                from tools.video import VideoConcatTool, VideoProbeTool
-
-                _hub.register_python_tool(VideoProbeTool())
-                _hub.register_python_tool(VideoConcatTool())
-            except Exception as exc:
-                downgrade(exc, where='tools/hub.py')
-            # 子智能体:把互不依赖的子任务派出去并行做
-            if config.subagents_enabled:
-                from core.subagents import get_subagent_pool
-                from tools.subagent_tool import RunSubAgentsTool, SubAgentStatusTool
-
-                # 池子的限制来自配置,而不是写死在代码里
-                pool = get_subagent_pool()
-                pool.max_concurrent = max(1, int(config.subagent_max_concurrent))
-                pool.max_depth = max(0, int(config.subagent_max_depth))
-                pool.timeout_s = float(config.subagent_timeout_s)
-
-                _hub.register_python_tool(RunSubAgentsTool())
-                _hub.register_python_tool(SubAgentStatusTool())
-        except Exception as exc:
-            downgrade(exc, where='tools/hub.py')
+    # 注意：这里不能再要求 `not _hub._initialized` ——
+    # connect_all() 会先把 _initialized 置 True；一旦首次注册的 import 失败，
+    # 后面 code_exec / 元工具 / 视频 / 子智能体这一整段就永久注册不上。
+    if not _builtin_tools_added:
+        # 内置工具注册逻辑在 `tools/builtin.py`（A4 结构拆分）。
+        _builtin_tools_added = ensure_builtin_tools(_hub)
     return _hub
 
 

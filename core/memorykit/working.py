@@ -250,12 +250,9 @@ class WorkingMemory:
             return value, False
         if isinstance(value, (int, float, bool, type(None))):
             return value, False
-        try:
-            text = json.dumps(value, ensure_ascii=False, default=str)
-        except Exception:
-            text = str(value)
-        if len(text) > self.max_value_chars:
-            return text[: self.max_value_chars] + "…（已截断）", True
+        # 容器类原样保留：截断成字符串会破坏类型契约 ——
+        # get_tool_results() 靠 isinstance(dict) 判断，一旦变成 str 就会
+        # 静默返回 {}。工作记忆一轮一清，不存在无限增长问题。
         return value, False
 
     def _evict_if_needed(self) -> None:

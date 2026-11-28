@@ -86,20 +86,11 @@ class ExecutionCritic:
         这是异步方法,但应通过 ensure_future 在后台调用,
         不阻塞主流程。
         """
-        if not get_self_evolution_enabled():
-            return EvaluationResult(
-                trace_id=context.trace_id,
-                scenario=context.scenario,
-                success_rate=1.0,
-                fallback_count=0,
-                latency_ms=context.latency_ms,
-                user_corrected=False,
-                diagnosis="self_evolution_disabled",
-            )
-
-        self.logger.info("ExecutionCritic", f"评估执行: {context.trace_id}")
-
         # 计算评估维度
+        #
+        # **先算指标,再判开关。** 自演化关掉时只该跳过"落盘/生成补丁",
+        # 不该谎报 success_rate=1.0 —— 技能质量账本(`_record_skill_usage`)
+        # 不看这个开关,拿到假的 1.0 就会把每次使用都记成"用户满意"。
         total_tasks = len(context.tasks)
         if total_tasks == 0:
             success_rate = 1.0
@@ -109,6 +100,19 @@ class ExecutionCritic:
 
         fallback_count = sum(1 for t in context.tasks if t.used_fallback)
         user_corrected = context.user_feedback is not None
+
+        if not get_self_evolution_enabled():
+            return EvaluationResult(
+                trace_id=context.trace_id,
+                scenario=context.scenario,
+                success_rate=success_rate,
+                fallback_count=fallback_count,
+                latency_ms=context.latency_ms,
+                user_corrected=user_corrected,
+                diagnosis="self_evolution_disabled",
+            )
+
+        self.logger.info("ExecutionCritic", f"评估执行: {context.trace_id}")
 
         # 生成诊断和建议
         diagnosis, suggestion, confidence = await self._analyze(
@@ -446,7 +450,14 @@ def build_execution_context(
     specs = task_specs or {}
 
     for task_id, result in tool_results.items():
-        spec = specs.get(task_id) or {}
+        # 目标循环会把重复 id 改名成 `t1#2`（merge_results），但 task_specs
+        # 的键是原始 id —— 这里退回基名，否则多轮任务从第二轮起就拿不到
+        # retry / fallback 规格，归因会退化。
+        spec = (
+            specs.get(task_id)
+            or specs.get(str(task_id).split("#", 1)[0])
+            or {}
+        )
         meta = getattr(result, "meta", {}) or {}
 
         # 真实工具名:优先 task_specs,其次 meta,最后才退回旧的推断逻辑

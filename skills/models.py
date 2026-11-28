@@ -16,7 +16,7 @@ class SkillStep:
     params: Dict = field(default_factory=dict)        # 实际传给工具的参数(支持 ${user_input.x} 和 ${step.data.x} 占位符)
     output_schema: Dict = field(default_factory=dict)
     depends_on: List[str] = field(default_factory=list)   # 上游 step id
-    parallel_group: Optional[str] = None      # 同组可并行执行
+    parallel_group: Optional[str] = None      # 分组标记(仅元数据,不参与调度)
     template: Optional[str] = None            # 输出模板(可选)
     fallback: Optional[str] = None            # 失败时跳到的 step id
     retry: int = 0

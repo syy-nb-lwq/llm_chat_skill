@@ -46,7 +46,3 @@ class IntentType:
     RETRY = "retry"           # 重试:重新执行上次的任务
     MANAGER = "manager"       # 技能管理:列出/查看/版本/回滚(M1-09)
     CLARIFY = "clarify"       # 意图不明:需要澄清
-
-    # 兼容别名:旧代码里的 SKILL / UNKNOWN
-    SKILL = "task"
-    UNKNOWN = "clarify"

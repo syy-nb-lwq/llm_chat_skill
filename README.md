@@ -142,13 +142,6 @@ npm run dev
 - 后端：`http://localhost:8000`
 - 前端：`http://localhost:3000`
 
-### 2. 其他入口
-
-```bash
-streamlit run ui/app.py
-python ui/cli.py
-```
-
 ## 核心架构
 
 > 完整架构见根目录 [`ARCHITECTURE.md`](ARCHITECTURE.md) —— 当前架构的唯一事实源；

@@ -91,7 +91,6 @@ six==1.17.0
 sniffio==1.3.1
 soupsieve==2.10
 starlette==1.7.0
-streamlit==1.65.0
 tenacity==9.2.1
 tiktoken==0.14.0
 toml==0.10.2

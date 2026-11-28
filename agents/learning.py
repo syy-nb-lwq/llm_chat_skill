@@ -27,7 +27,7 @@ class ToolTask:
     type: str
     params: Dict = field(default_factory=dict)
     depends_on: List[str] = field(default_factory=list)
-    parallel_group: Optional[str] = None
+    parallel_group: Optional[str] = None  # 分组标记(仅事件元数据,不参与调度)
     retry: int = 0               # 失败后重试次数(0 = 不重试)
     timeout_s: int = 30          # 单次执行超时秒
     fallback_to: Optional[str] = None  # 失败时跳到的 task id
@@ -287,7 +287,9 @@ class LearningAgent:
         """DAG 执行
 
         - 自动拓扑调度,依赖完成才启动下游
-        - 同 parallel_group 的任务同步启动
+        - 并行调度:所有依赖就绪的任务**同时**启动;`parallel_group` 只是
+          事件里的元数据(供前端展示分组),**不参与调度** —— 旧注释写的
+          "同 parallel_group 同步启动"与实现不符,已更正。
         - 支持变量替换(${task.data.x})
         - 失败时按 fallback 决定是否跳过下游
         """
@@ -302,17 +304,27 @@ class LearningAgent:
 
         # 校验依赖完整性:找不到的依赖视为错误,不进入 pending
         all_ids = {t.id for t in tasks}
+        results: Dict[str, ToolResult] = {}
         for t in tasks:
             missing = [d for d in t.depends_on if d not in all_ids]
             if missing:
                 self.logger.error("Learning", f"任务 {t.id} 缺少依赖: {missing}")
+                # 不能只是从 pending 里删掉：调用方（回答层 / critic / 重试）
+                # 需要看到这个任务"被跳过"，而不是"从未存在"。
+                error = f"skipped: 依赖不存在 {missing}"
+                results[t.id] = ToolResult(success=False, error=error)
+                if on_event:
+                    await on_event(EV_TOOL_ERROR, {
+                        "task_id": t.id,
+                        "tool": t.type,
+                        "error": error,
+                    })
 
         # 只保留依赖完整的任务
         pending: Dict[str, ToolTask] = {
             t.id: t for t in tasks
             if all(d in all_ids for d in t.depends_on)
         }
-        results: Dict[str, ToolResult] = {}
         running: Dict[str, asyncio.Task] = {}
 
         async def emit(event: str, payload: dict):

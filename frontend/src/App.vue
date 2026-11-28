@@ -194,6 +194,21 @@ export default {
       // 技能学习事件
       wsService.on(EV.SKILL_LEARNED, (payload) => this.handleSkillLearned(payload))
 
+      // 目标循环 / 子智能体 / 反馈确认 / 教学交互
+      //
+      // 这些事件后端一直在推，但前端从没监听 —— 多轮任务走到第几轮、
+      // 子智能体派了几个、反馈有没有被收到，界面上完全看不到。
+      // 统一收进当前轮次的步骤流（FlowPanel 对步骤是通用渲染，无需改布局）。
+      wsService.on(EV.GOAL_ROUND, (payload) => this.addStep('goal_round', payload))
+      wsService.on(EV.GOAL_CONTINUE, (payload) => this.addStep('goal_continue', payload))
+      wsService.on(EV.GOAL_STOP, (payload) => this.addStep('goal_stop', payload))
+      wsService.on(EV.GOAL_PREP_ONLY, (payload) => this.addStep('goal_prep_only', payload))
+      wsService.on(EV.SUBAGENT_SPAWNED, (payload) => this.addStep('subagent_spawned', payload))
+      wsService.on(EV.SUBAGENT_PROGRESS, (payload) => this.addStep('subagent_progress', payload))
+      wsService.on(EV.SUBAGENT_DONE, (payload) => this.addStep('subagent_done', payload))
+      wsService.on(EV.FEEDBACK_ACK, (payload) => this.addStep('feedback_ack', payload))
+      wsService.on(EV.TEACHING_INTERACTIVE, (payload) => this.addStep('teaching_interactive', payload))
+
       // 意图不明时的澄清请求(带候选项)
       wsService.on(EV.CLARIFICATION_REQUEST, (payload) => this.handleClarification(payload))
 

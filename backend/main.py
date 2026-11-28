@@ -29,7 +29,10 @@ logger = get_logger()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    # 本地单用户没有 cookie/token 鉴权，用不到凭证模式；
+    # `allow_origins=["*"]` 与 `allow_credentials=True` 本身也是无效组合，
+    # 浏览器会直接拒绝带凭证的响应。
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -652,10 +655,11 @@ async def confirm_teaching(session_id: str = "default"):
 @app.get("/api/tools")
 async def list_tools():
     from agents.learning import LearningAgent
-    from tools.base import get_tool_registry
 
+    # `learning.tools` 就是 ToolHub(唯一执行入口)；不再回退到旧的 ToolRegistry，
+    # 避免 /api/tools 与真实可调用工具出现两个真相。
     learning = LearningAgent()
-    tools = learning.tools.all() or get_tool_registry().all()
+    tools = learning.tools.all()
     return {
         "tools": [{"name": tool.name, "description": tool.description} for tool in tools]
     }

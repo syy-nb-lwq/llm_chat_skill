@@ -375,8 +375,11 @@ SOUL_PATH=soul/SOUL.md
 
 | 文件 | 说明 |
 |---|---|
-| [tools/mcp_client.py](file:///d:\pythonProject\langchain_functioncall\tools\mcp_client.py) | MCPClient + StdioTransport |
-| [tests/test_mcp.py](file:///d:\pythonProject\langchain_functioncall\tests\test_mcp.py) | 单元测试 (10 passed) |
+| `tools/sources/mcp_source.py` | 现行 MCP 接入（ToolSourceBase + 并发安全读协程） |
+| `tests/test_mcp_source.py` | 现行单元测试 |
+
+> 早期独立客户端 `tools/mcp_client.py` 及其测试已删除：它与 `tools/sources/mcp_source.py`
+> 重复实现，且从未接入主链。
 
 #### 启用方式
 

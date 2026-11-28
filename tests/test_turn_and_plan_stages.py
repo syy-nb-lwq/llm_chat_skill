@@ -64,12 +64,15 @@ def test_skill_accessors_are_safe_without_plan():
 # ============================================================
 
 def _agent_method(name):
-    src = (ROOT / "core" / "agent.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-            return node
-    raise AssertionError(f"core/agent.py 里找不到 {name}")
+    # stage 方法可能已经从 core/agent.py 拆到同目录的 mixin 模块（A4）。
+    # 这里按"主文件优先"的顺序查找，保证 `handle` 仍必须留在 agent.py。
+    for filename in ("agent.py", "agent_turn.py", "agent_intents.py", "agent_memory.py"):
+        src = (ROOT / "core" / filename).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+                return node
+    raise AssertionError(f"core/agent*.py 里找不到 {name}")
 
 
 def test_handle_stays_small():

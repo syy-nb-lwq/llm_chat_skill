@@ -31,11 +31,9 @@ class Config(BaseSettings):
 
     # Runtime
     temperature: float = Field(0.7, ge=0.0, le=2.0)
-    request_timeout_s: int = Field(60, ge=1)
     skills_path: Path = Field("skills")
     memory_path: Path = Field("memory")
     vector_path: Path = Field("vector_store")
-    max_iterations: int = Field(10, ge=1, le=100)
     session_ttl_s: int = Field(3600, ge=60)
     # 每轮分阶段耗时落盘(memory/audit/traces.jsonl),用于定位"为什么慢"
     trace_enabled: bool = Field(True, description="Record per-turn stage latency")
@@ -47,7 +45,6 @@ class Config(BaseSettings):
 
     # Feature flags
     skill_dag_enabled: bool = Field(False)
-    tool_cache_enabled: bool = Field(False)
     self_evolution_enabled: bool = Field(False)
     multi_provider_enabled: bool = Field(False, description="Enable multiple providers")
     # 长期记忆(用户画像):默认开启 —— 记忆分层方案的 P0 接线
@@ -135,9 +132,6 @@ class Config(BaseSettings):
     tool_repair_enabled: bool = Field(
         True, description="Auto-repair agent-created tools when they keep failing"
     )
-    intent_mode: str = Field("rule_first", description="Intent detection mode")
-    intent_rule_threshold: int = Field(5, description="Rule threshold")
-    intent_llm_fallback: bool = Field(True, description="Fallback to LLM")
     # L1 闭集判别层:默认复用主模型,intent_model 留空即复用
     intent_l1_enabled: bool = Field(True, description="Enable L1 closed-set intent classifier")
     intent_l1_threshold: float = Field(0.75, description="Confidence threshold to decide at L1")

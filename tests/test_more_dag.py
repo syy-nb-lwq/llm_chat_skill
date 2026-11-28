@@ -55,8 +55,11 @@ async def test_execute_dag_missing_dep_no_deadlock():
     ]
     results = await la.execute_dag(tasks)
     assert results["a"].success
-    # b 因为依赖不存在的 ghost 而被丢弃,不在 results 中
-    assert "b" not in results
+    # b 依赖了不存在的 ghost：必须留下"被跳过"的记录，
+    # 不能静默从 results 里消失（否则回答层 / critic 看不到少做了这一步）
+    assert "b" in results
+    assert results["b"].success is False
+    assert "依赖不存在" in results["b"].error
 
 
 @pytest.mark.asyncio

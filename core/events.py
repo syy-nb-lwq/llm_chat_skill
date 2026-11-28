@@ -63,7 +63,6 @@ EV_GOAL_PREP_ONLY = "goal_prep_only"
 EV_SUBAGENT_SPAWNED = "subagent_spawned"
 EV_SUBAGENT_PROGRESS = "subagent_progress"
 EV_SUBAGENT_DONE = "subagent_done"
-EV_MESSAGE = "message"
 
 # ===== AUDIT：只落盘，不推前端 =====
 
@@ -106,7 +105,6 @@ STREAM_EVENTS: FrozenSet[str] = frozenset({
     EV_SUBAGENT_SPAWNED,
     EV_SUBAGENT_PROGRESS,
     EV_SUBAGENT_DONE,
-    EV_MESSAGE,
 })
 
 AUDIT_EVENTS: FrozenSet[str] = frozenset({

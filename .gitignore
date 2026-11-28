@@ -24,9 +24,6 @@ __pycache__/
 dist/
 build/
 
-# Streamlit
-.streamlit/
-
 # 运行时生成的文件
 uploads/
 outputs/

@@ -33,6 +33,26 @@ from core.exception_policy import downgrade
 from agents.manager_types import IntentType, PlanResult
 
 
+#: L1 标签 → PlanResult.intent 的唯一映射。
+#:
+#: 两套枚举的字符串值不同（`IntentLabel.MANAGE = "manage"`、
+#: `IntentType.MANAGER = "manager"`），所以任何地方都不能直接取 `.value`
+#: 当 intent 用 —— 必须经过 `intent_type_for_label()`。
+_LABEL_TO_INTENT = {
+    IntentLabel.CHITCHAT: IntentType.CHITCHAT,
+    IntentLabel.TASK: IntentType.TASK,
+    IntentLabel.TEACH: IntentType.TEACH,
+    IntentLabel.MANAGE: IntentType.MANAGER,
+    IntentLabel.RETRY: IntentType.RETRY,
+    IntentLabel.CLARIFY: IntentType.CLARIFY,
+}
+
+
+def intent_type_for_label(label: Optional[IntentLabel]) -> str:
+    """把 L1 标签翻成 `PlanResult.intent`（未知标签退回 TASK）。"""
+    return _LABEL_TO_INTENT.get(label, IntentType.TASK)
+
+
 def plan_from_label(
     label: IntentLabel,
     *,

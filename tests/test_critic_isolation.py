@@ -30,6 +30,18 @@ def _ctx(**kw):
     return ExecutionContext(**base)
 
 
+@pytest.fixture(autouse=True)
+def _enable_self_evolution(monkeypatch):
+    """这些用例要验证"落盘失败不影响评估",前提是落盘路径真的会走。
+
+    `self_evolution_enabled` 默认 False(且会被别的测试/per-request 接口改写),
+    不显式打开的话 `evaluate()` 直接短路,断言必然失败。
+    """
+    import core.critic as critic_mod
+
+    monkeypatch.setattr(critic_mod, "get_self_evolution_enabled", lambda: True)
+
+
 @pytest.fixture
 def critic(tmp_path):
     from core.critic import ExecutionCritic

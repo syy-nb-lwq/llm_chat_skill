@@ -97,7 +97,9 @@ class GoalResult:
 
     @property
     def completed(self) -> bool:
-        return self.stop_reason == STOP_GOAL_DONE
+        # 目标循环未启用（只跑单轮）也属于"本轮正常做完"：
+        # 否则回答层会把每一轮都说成"没有完全完成"，技能沉淀也永不触发。
+        return self.stop_reason in (STOP_GOAL_DONE, STOP_DISABLED)
 
     @property
     def explanation(self) -> str:
