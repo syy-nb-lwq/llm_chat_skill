@@ -20,7 +20,9 @@
 和 `python_exec` 同一套模型:
 - 文件名不允许路径分隔符 / `..`(防穿越)
 - 只能写进 workspace 目录
-- 路径带 `run_id` 子目录,避免不同会话互相覆盖
+- 路径带 `<会话scope>/<agent>` 子目录，避免不同会话**和**同会话不同 agent 互相覆盖
+- 落盘前统一过 `core/workspace_paths.guard_write()` —— 子目录名也是参数，
+  不能只校验文件名
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ from typing import Any, Dict, List, Optional
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from core.exception_policy import downgrade
+from core.workspace_paths import WorkspacePathError, guard_write, validate_rel
 
 
 MAX_SCRIPT_CHARS = 200_000
@@ -88,20 +91,28 @@ class WriteScriptTool(Tool):
         self.run_id = run_id or ""
 
     def _scope_dir(self) -> str:
-        """脚本落盘的子目录名。
+        """脚本落盘的子目录名，形如 `<会话scope>/<agent>`。
 
-        **按会话隔离**（见 `core/exec_context.py`）：
-        同一会话内目录稳定 → 下一轮还能引用上一轮存的脚本；
-        不同会话/用户目录不同 → 并发时不会互相覆盖同名脚本。
+        **为什么两层**（见 `core/exec_context.py`）：
+
+        - 会话层要**跨轮稳定** —— 同一会话下一轮还得能找到上一轮存的脚本；
+        - agent 层要**并发隔离** —— 同会话里 main 和三个子智能体各存一份
+          `analyze.py`，只按会话分目录就会互相覆盖，而且是静默的：谁最后写谁赢。
 
         实机踩过（docs/17 P0-2）：原来是**进程级随机**目录（工具实例化时
         随机一次，全进程共享），多用户共用一个目录。
+
+        显式 `run_id`（测试/特殊场景）原样使用，但也必须过格式校验 ——
+        它是构造函数参数，不能默认调用方一定传干净的。
+
+        Raises:
+            WorkspacePathError: 子目录名非法（`..`、绝对路径、盘符……）。
         """
         if self.run_id:
-            return self.run_id
-        from core.exec_context import current_scope_key
+            return str(validate_rel(self.run_id))
+        from core.exec_context import agent_dir_name, current_agent_id, current_scope_key
 
-        return current_scope_key()
+        return f"{current_scope_key()}/{agent_dir_name(current_agent_id())}"
 
     def schema(self) -> ToolSchema:
         return ToolSchema(
@@ -161,10 +172,14 @@ class WriteScriptTool(Tool):
                 error=f"不支持的文件类型 {suffix}(允许: {', '.join(ALLOWED_SUFFIXES)})",
             )
 
-        scope_dir = self._scope_dir()
-        target_dir = workspace_dir() / scope_dir
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / name
+        try:
+            scope_dir = self._scope_dir()
+            target = guard_write(
+                Path(scope_dir) / name, workspace_dir(), make_parents=True
+            )
+        except WorkspacePathError as exc:
+            return ToolResult(success=False, error=f"写入位置非法：{exc}")
+        target_dir = target.parent
 
         try:
             target.write_text(content, encoding="utf-8")

@@ -63,6 +63,9 @@ EV_GOAL_PREP_ONLY = "goal_prep_only"
 EV_SUBAGENT_SPAWNED = "subagent_spawned"
 EV_SUBAGENT_PROGRESS = "subagent_progress"
 EV_SUBAGENT_DONE = "subagent_done"
+# 委派判据的结论（docs/29 §4.5）。**否决也发** —— 否则以后无法回答
+# "为什么这个任务没拆"。
+EV_DELEGATION_DECIDED = "delegation_decided"
 
 # ===== AUDIT：只落盘，不推前端 =====
 
@@ -105,6 +108,7 @@ STREAM_EVENTS: FrozenSet[str] = frozenset({
     EV_SUBAGENT_SPAWNED,
     EV_SUBAGENT_PROGRESS,
     EV_SUBAGENT_DONE,
+    EV_DELEGATION_DECIDED,
 })
 
 AUDIT_EVENTS: FrozenSet[str] = frozenset({

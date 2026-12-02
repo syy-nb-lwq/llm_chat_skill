@@ -76,6 +76,75 @@ def build_tool_schema(name: str, description: str, input_schema: Dict) -> ToolSc
     )
 
 
+#: 这些参数名装的是文件系统路径
+_PATH_PARAM_KEYS = frozenset({"path", "paths", "source", "destination", "target"})
+
+#: 这些工具是**写**，目标可能还不存在 —— 不能因为"找不到"就交回服务器按 cwd 拼
+_WRITE_TOOL_HINTS = ("write", "create", "edit", "move", "copy", "mkdir", "rename")
+
+
+def prepare_path_params(tool_name: str, params: Dict[str, Any]) -> tuple:
+    """把相对路径先解析成绝对路径，再交给 MCP 服务器。
+
+    **为什么由我们解析**：MCP filesystem 服务器用**它自己的 cwd** 解释相对路径，
+    那是仓库根。而用户授权的工程在 `D:\\llm_chat_workspace`，
+    所以模型写 `llm_chat_workspace/workspace/x` 时，服务器拼出
+    `D:\\pythonProject\\llm_chat_skill\\llm_chat_workspace\\...` 然后报"不存在"——
+    和 `read_document` 踩的是同一个坑，只是报错文案不同。
+
+    Returns:
+        `(新参数, 说明行列表)`。说明行只在**失败**时回给模型 ——
+        成功时不需要它，失败时要让它知道"我试过哪些位置"。
+    """
+    if not isinstance(params, dict):
+        return params, []
+
+    from core.path_resolver import resolve_input, resolve_target
+
+    is_write = any(h in tool_name.lower() for h in _WRITE_TOOL_HINTS)
+    out: Dict[str, Any] = dict(params)
+    notes: List[str] = []
+
+    for key in _PATH_PARAM_KEYS & set(out.keys()):
+        value = out[key]
+        is_list = isinstance(value, list)
+        items = value if is_list else [value]
+        converted: List[Any] = []
+
+        for item in items:
+            if not isinstance(item, str) or not item.strip():
+                converted.append(item)
+                continue
+            text = item.strip()
+            try:
+                from pathlib import Path
+
+                if Path(text).expanduser().is_absolute():
+                    converted.append(item)
+                    continue
+            except OSError:
+                converted.append(item)
+                continue
+
+            res = resolve_input(text)
+            if res.ok:
+                converted.append(str(res.path))
+                continue
+
+            if is_write:
+                target = resolve_target(text)
+                if target is not None:
+                    converted.append(str(target))
+                    continue
+
+            converted.append(item)
+            notes.append(res.explain(text))
+
+        out[key] = converted if is_list else converted[0]
+
+    return out, notes
+
+
 class MCPTool:
     """MCP 工具封装"""
 
@@ -239,6 +308,9 @@ class MCPSource(ToolSourceBase):
         if not tool:
             return ToolResult(success=False, error=f"工具不存在: {tool_name}")
 
+        # 相对路径由我们解析，别交给服务器的 cwd
+        params, path_notes = prepare_path_params(tool_name, params or {})
+
         try:
             if self._process:
                 # stdio 通信
@@ -248,11 +320,21 @@ class MCPSource(ToolSourceBase):
                 result = await self._call_http(tool_name, params)
 
             if result.get("error"):
-                return ToolResult(success=False, error=result["error"])
+                return ToolResult(
+                    success=False,
+                    error=self._with_notes(str(result["error"]), path_notes),
+                )
 
             return ToolResult(success=True, data=result.get("content", result))
         except Exception as e:
-            return ToolResult(success=False, error=str(e))
+            return ToolResult(success=False, error=self._with_notes(str(e), path_notes))
+
+    @staticmethod
+    def _with_notes(message: str, notes: List[str]) -> str:
+        """失败时补上"这个路径我试过哪些位置"，帮模型一次改对。"""
+        if not notes:
+            return message
+        return message + "\n" + "\n".join(notes)
 
     def get_tool_schema(self, tool_name: str) -> Optional[ToolSchema]:
         """获取工具 schema。

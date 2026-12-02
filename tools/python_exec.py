@@ -53,6 +53,7 @@ from typing import Any, Dict, List, Optional, Set
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from core.exception_policy import downgrade
+from core.workspace_paths import WorkspacePathError, guard_write, real, within
 
 
 # ===== 默认限制 =====
@@ -432,6 +433,11 @@ class PythonExecTool(Tool):
         "**调用外部 HTTP API**(requests / httpx / urllib 都可用)。"
         "不可以:启动子进程、动态执行(eval/exec/__import__)、装包、"
         "读进程环境变量里的密钥(密钥不在环境里,要用请显式传入)。"
+        # 这句是给模型的**路径直觉**用的：它老把 cwd 当成仓库根，
+        # 写 `llm_chat_workspace/workspace/x` 然后 `os.path.exists` 判 False，
+        # 却不知道是被解析到了执行目录里（实机日志 2026-12-02）。
+        "注意: 工作目录是**执行沙箱**(不是你的项目根)，"
+        "读写用户工程里的文件请用**绝对路径**; 相对路径只对本次产物有意义。"
         "生成的文件会作为产物返回,路径在 artifacts 里。"
         "**产物放到当前目录就行**(例如 `output/a.mp4` 或 `a.mp4`),"
         "不要再套一层 `workspace/` 前缀 —— 否则会变成 workspace/workspace/… 的套娃路径。"
@@ -670,7 +676,7 @@ class PythonExecTool(Tool):
             stdout = self._decode(stdout_b)
             stderr = self._decode(stderr_b)
 
-            artifacts = self._collect_artifacts(workdir, before)
+            artifacts, skipped = self._collect_artifacts(workdir, before)
 
             data = {
                 "success": not timed_out and proc.returncode == 0,
@@ -681,6 +687,10 @@ class PythonExecTool(Tool):
                 "timed_out": timed_out,
                 "artifacts": artifacts,
             }
+            if skipped:
+                # 产物没被收走，agent 必须知道 —— 否则它以为"文件生成了"，
+                # 用户却在界面上找不到。拒绝理由要能指导它改写入位置。
+                data["artifacts_skipped"] = skipped
             if stdout and len(stdout) > self.max_output_chars:
                 data["stdout_truncated"] = True
             if stderr and len(stderr) > self.max_output_chars:
@@ -734,15 +744,32 @@ class PythonExecTool(Tool):
         return name.startswith("run_") and name.endswith(".py")
 
     def _collect_artifacts(self, workdir: Path,
-                           before: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
+                           before: Optional[Dict[str, int]] = None) -> tuple:
         """把**本次执行新产生/改动过**的文件复制到 workspace，并返回清单。
 
         为什么要 `before` 快照：执行目录现在是常驻的（相对路径要跨调用有效），
         所以直接遍历会把**上一次甚至上上一次**产生的文件也当成本次产物。
         用 mtime 快照做差集，只报这次真正动过的。
+
+        ## 两处必须过守卫（`core/workspace_paths.py`）
+
+        1. **来源**：`path.is_file()` 对软链也返回真。脚本只要在 cwd 里建一个
+           指向 `~/.ssh/id_rsa` 的软链，`copy2` 就会把**链接目标的内容**搬进
+           workspace —— 脚本自己读不到 key（env 白名单），但它不需要读到，
+           借执行器的复制动作就能把文件送出去。所以来源要走 realpath，
+           出圈的直接跳过并如实上报。
+        2. **去向**：脚本写 `_run/x` 或 `agents/<role>/x` 时，复制动作会盖到
+           基础设施目录里（执行目录树 / 角色工位），下次执行"莫名读到自己没写过
+           的东西"，且不报错。
+
+        Returns:
+            `(artifacts, skipped)` —— `skipped` 是没被收走的文件及原因，
+            会进 `data["artifacts_skipped"]` 让 agent 知道该换地方写。
         """
         out: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, str]] = []
         ws = _workspace_dir()
+        real_workdir = real(workdir)
         total = 0
         for path in sorted(workdir.rglob("*")):
             if not path.is_file():
@@ -757,13 +784,33 @@ class PythonExecTool(Tool):
                     continue
             if len(out) >= MAX_ARTIFACT_FILES:
                 break
+
+            # --- 来源守卫：软链解析后必须仍在执行目录里 ---
+            src = real(path)
+            if not within(src, real_workdir):
+                skipped.append({
+                    "name": path.name,
+                    "reason": "符号链接指向执行目录之外，拒绝收集",
+                })
+                self.logger.warning(
+                    "PythonExec", f"产物跳过（软链出圈）: {path} → {src}"
+                )
+                continue
             try:
-                size = path.stat().st_size
+                rel = src.relative_to(real_workdir)
+            except ValueError:
+                skipped.append({
+                    "name": path.name,
+                    "reason": "路径无法换算成执行目录内的相对路径",
+                })
+                continue
+
+            try:
+                size = src.stat().st_size
             except OSError:
                 continue
             if total + size > MAX_ARTIFACT_BYTES:
                 break
-            rel = path.relative_to(workdir)
 
             # **剥掉多套的一层 `workspace/`。**
             #
@@ -776,11 +823,18 @@ class PythonExecTool(Tool):
             if len(rel_parts) > 1 and rel_parts[0] == "workspace":
                 rel = Path(*rel_parts[1:])
 
-            dest = ws / str(rel)
+            # --- 去向守卫：目标必须在 workspace 内、且不在基础设施目录 ---
             try:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, dest)
-            except Exception as exc:
+                dest = guard_write(rel, ws, make_parents=True)
+            except WorkspacePathError as exc:
+                skipped.append({"name": str(rel).replace("\\", "/"),
+                                "reason": str(exc)})
+                self.logger.warning("PythonExec", f"产物跳过（{exc.code}）: {rel}")
+                continue
+            try:
+                if real(src) != real(dest):
+                    shutil.copy2(src, dest)
+            except (OSError, shutil.Error) as exc:
                 self.logger.warning("PythonExec", f"复制产物失败 {rel}: {exc}")
                 continue
             total += size
@@ -794,7 +848,7 @@ class PythonExecTool(Tool):
                 "abs_path": str(dest),
                 "size": size,
             })
-        return out
+        return out, skipped
 
 
 def _kill_process_group(proc) -> None:
@@ -818,26 +872,42 @@ def _kill_process_group(proc) -> None:
 def _run_dir() -> Path:
     """常驻执行目录（相对路径跨调用的前提）。
 
-    放在 workspace 下的 `_run/<作用域>`，和交付物根目录分开 ——
+    放在 workspace 下的 `_run/<作用域>/<agent>`，和交付物根目录分开 ——
     根目录只放用户能下载的东西。
 
-    **作用域 = 用户 + 会话**（见 `core/exec_context.py`）：
+    **作用域 = 会话 + agent**（见 `core/exec_context.py`）：
 
-    - 同一会话内 → 目录不变 → 相对路径跨调用仍然有效（这是这个目录存在的理由）；
-    - 不同会话 / 不同用户 → 目录不同 → **并发执行不会互相覆盖 `main.py`**。
+    - 同一会话、同一个 agent → 目录不变 → 相对路径跨调用仍然有效（这是这个目录
+      存在的理由）；
+    - 不同会话 / 不同 agent → 目录不同 → **并发执行不会互相覆盖**。
 
     实机踩过（docs/17 P0-2）：原来是全局单例 `_run`，两个用户并发跑代码
     时，A 的脚本被 B 的覆盖，A 实际执行了 B 的代码 —— 是数据正确性事故，
     不是"输出串了"。
-    """
-    from core.exec_context import current_scope_key
 
-    d = _workspace_dir() / "_run" / current_scope_key()
+    agent 这一层是 `docs/29` 分层委派之后补的。旧口径说"agent 隔离由脚本名
+    execution_id 后缀承担"，那只护住了**脚本文件本身**：脚本里写
+    `Path("output/x.mp4")` 时，main 和三个子智能体仍会落在同一个目录里互相覆盖。
+    脚本名不撞了，产物照样撞 —— 而且按 mtime 差集收集，用户只看到最后一份。
+    """
+    from core.exec_context import agent_dir_name, current_agent_id, current_scope_key
+
+    d = _workspace_dir() / "_run" / current_scope_key() / agent_dir_name(current_agent_id())
     try:
         d.mkdir(parents=True, exist_ok=True)
     except Exception as exc:
         downgrade(exc, where='tools/python_exec.py')
     return d
+
+
+def run_dir() -> Path:
+    """当前执行目录（`_run/<会话>/<agent>`），给别的工具解析相对路径用。
+
+    公开出来是因为 `read_file` 必须和这里保持**同一个答案**：脚本在
+    `python_exec` 里写了 `output/x.csv`，`read_file("output/x.csv")` 就得能读到。
+    两边各算一次路径，迟早算岔 —— 所以只留一个实现。
+    """
+    return _run_dir()
 
 
 def _script_name() -> str:

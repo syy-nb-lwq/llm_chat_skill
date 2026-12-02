@@ -9,7 +9,7 @@ from agents.manager import ManagerAgent, IntentType
 from agents.learning import LearningAgent
 from agents.orchestrator import OrchestratorAgent
 from agents.skill_trainer import SkillTrainer
-from core.agent_feedback import EMPTY_ANSWER_TEXT, FeedbackMixin
+from core.agent_feedback import EMPTY_ANSWER_TEXT, FeedbackMixin  # noqa: F401  (对外 re-export)
 from core.agent_intents import QuickIntentMixin
 from core.agent_memory import MemoryPersistenceMixin
 from core.agent_turn import TurnPipelineMixin
@@ -189,23 +189,40 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         except Exception:
             return True
 
-    def _goal_max_rounds(self) -> int:
-        """轮次上限 —— 防烧钱的第一道闸。"""
+    def _goal_max_cycles(self) -> int:
+        """cycle 熔断 —— 不是预算（docs/28 §3.1），正常路径碰不到。"""
         try:
             from infra.config import config
 
-            return max(1, int(getattr(config, "goal_max_rounds", 6)))
+            # 旧键 goal_max_rounds 作兼容读
+            value = getattr(config, "goal_max_cycles", None)
+            if value is None:
+                value = getattr(config, "goal_max_rounds", 8)
+            return max(1, int(value))
         except Exception:
-            return 6
+            return 8
+
+    def _goal_max_rounds(self) -> int:
+        """旧名保留（内部还有调用点），等价于 cycle 熔断。"""
+        return self._goal_max_cycles()
+
+    def _goal_max_steps(self) -> int:
+        """步数预算 —— 真正的主闸门。"""
+        try:
+            from infra.config import config
+
+            return max(1, int(getattr(config, "goal_max_steps", 120)))
+        except Exception:
+            return 120
 
     def _goal_budget_s(self) -> float:
         """总时长预算 —— 第二道闸。"""
         try:
             from infra.config import config
 
-            return max(10.0, float(getattr(config, "goal_time_budget_s", 180)))
+            return max(10.0, float(getattr(config, "goal_time_budget_s", 300)))
         except Exception:
-            return 180.0
+            return 300.0
 
     # ===== 方法论自增长（后台，不阻塞回答） =====
 

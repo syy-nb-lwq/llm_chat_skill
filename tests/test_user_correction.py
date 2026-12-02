@@ -126,7 +126,12 @@ async def test_corrected_turn_records_failure_not_success(mem_store):
     assert result.user_corrected is True
     assert "failure_record" in result.records_generated
     assert "success_record" not in result.records_generated
-    assert "patch_correction" in result.records_generated
+    # 纠正只留信号，**不再生成补丁**：`suggestion` 里只有一句纠正原文，
+    # 凑不出 method / capability / patterns，审批时 updates 为空，
+    # 点"批准"什么都不会发生。信号在失败记录（user_corrected）里。
+    assert "correction_noted" in result.records_generated
+    assert "patch_correction" not in result.records_generated
+    assert mem_store.get_pending_patches() == []
 
     # 落盘的失败记录带 user_corrected 标记
     failures = mem_store.get_recent_failures(top_k=10)

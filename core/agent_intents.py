@@ -47,7 +47,12 @@ class QuickIntentMixin:
         intent_type = plan.intent
 
         # 闲聊:直接回答,不记录到记忆
-        if intent_type == IntentType.CHITCHAT:
+        #
+        # `and not plan.tool_tasks` 这条不能省：意图判成 chitchat **不代表**这轮
+        # 不需要取证。用户说「代码都完成了」会被判成确认类闲聊，而编排层会给它
+        # 补一个只读任务去核实（`ManagerAgent._ensure_verified`）。如果这里照样
+        # 短路直答，那个任务就永远不会执行 —— 等于补了等于没补，还是零证据附和。
+        if intent_type == IntentType.CHITCHAT and not plan.tool_tasks:
             emit(EV_THINKING, {"stage": "chitchat", "detail": plan.intent_detail})
             ans = await self._stream_answer(
                 user_input, {}, None,

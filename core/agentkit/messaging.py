@@ -189,6 +189,18 @@ class MessageBus:
         state.alive = False
         state.report = {"status": "failed", "summary": reason}
 
+    def reopen_agent(self, agent_id: str, *, max_messages: Optional[int] = None) -> None:
+        """把已完成的 agent 重新标成"在跑"（返工用，docs/27 §6）。
+
+        返工是同一个逻辑 agent（节点 id 不变）换执行身份重做，所以在总线视角里
+        它必须"复活"：否则下游 `ask()` 会直接拿上一次失败的 report 当答案，
+        而不是排队等新的产出。
+        """
+        state = self.register_agent(agent_id, max_messages=max_messages)
+        state.done = False
+        state.alive = True
+        state.report = None
+
     def is_alive(self, agent_id: str) -> bool:
         state = self._agents.get(agent_id)
         return bool(state and state.alive)
@@ -256,7 +268,10 @@ class MessageBus:
 
         src = self.register_agent(from_agent)
         dst = self.register_agent(to_agent)
-        if src.sent >= src.max_messages:
+        # 主 ↔ 子不限预算（docs/25 决策 #6）：主 agent 是编排者，
+        # 一轮里要给每个子任务发 TASK_ASSIGN/UPDATE，8 条远远不够；
+        # 子 ↔ 子仍受 max_messages 约束，防止互相对话失控。
+        if from_agent not in MAIN_AGENT_IDS and src.sent >= src.max_messages:
             raise MessageRejected(
                 f"{from_agent} 的消息预算已用尽（{src.max_messages} 条）"
             )

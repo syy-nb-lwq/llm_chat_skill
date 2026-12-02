@@ -1,7 +1,8 @@
 """Configuration loaded from .env via pydantic-settings."""
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -102,7 +103,71 @@ class Config(BaseSettings):
         90, description="单个子智能体的超时秒数"
     )
     subagent_max_depth: int = Field(
-        1, description="子智能体嵌套深度上限(1 = 子智能体不能再派)"
+        3, ge=1, le=5,
+        description="委派树最大深度(1=只有一层子智能体;3=main→协调者→执行者)",
+    )
+    # 委派授权（docs/29 §3.4 / §13）：关掉后所有角色都派不出活，回到两层结构。
+    # 这是分层的**一行回退**开关，不需要回滚代码。
+    subagent_delegate_enabled: bool = Field(
+        True, description="允许有 delegate 能力的角色再派子智能体(关掉即回到两层)"
+    )
+    # 委派树节点总数闸门（docs/29 §5.3）：深度 × 扇出理论上能到 85 个节点，
+    # 这个数字才是最接近真实成本的闸门。
+    subagent_max_tree_nodes: int = Field(
+        12, ge=1, le=64, description="一次 turn 内委派树最多几个节点(含根)"
+    )
+    # 委派判据（docs/29 §4）：达到阈值才拆。这组参数**只在
+    # `core/delegation.py` 里被读**，改这里不会影响 worker 的行为。
+    delegation_score_threshold: int = Field(
+        3, ge=1, le=10, description="委派判据分数阈值(越高越保守)"
+    )
+    delegation_score_margin: int = Field(
+        0, ge=0, le=5, description="灰区宽度(0=没有灰区,模型提议无加分空间)"
+    )
+    delegation_min_child_steps: int = Field(
+        15, ge=1, description="单个子任务最少步数(低于此不值得派)"
+    )
+    delegation_max_fanout: int = Field(
+        4, ge=1, le=8, description="单层最多派几个子任务"
+    )
+    # 预算树（docs/29 §6）：父的用量包含全部后代。关掉即回到"各记各的"。
+    subagent_budget_tree_enabled: bool = Field(
+        True, description="递归委派时用预算树约束总步数(关掉=各节点独立记账)"
+    )
+    # 步数预算（docs/28 §3.2）：角色自己的 `budget.max_steps` 才是准的，
+    # 这里只是**上限熔断** —— 别再用 min() 把角色预算压扁（旧 bug 见 docs/28 D2）。
+    subagent_max_steps: int = Field(
+        120, ge=1, description="子智能体步数上限(熔断,角色预算优先)"
+    )
+    subagent_max_cycles_fuse: int = Field(
+        30, ge=1, description="子智能体 cycle 熔断(不是预算)"
+    )
+    # 协作 QUERY 的看门狗租约（docs/25 决策 #1：不设定死超时，定时续约）
+    subagent_lease_ttl_s: float = Field(
+        5.0, gt=0, description="协作 QUERY 的看门狗租约时长(秒)"
+    )
+    subagent_lease_grace_s: float = Field(
+        2.0, ge=0, description="续约失败后宽限多久判对方失联(秒)"
+    )
+    # 编排落库(docs/27 F6-4):把协作批次存下来,跨轮可续跑;关掉即回到"一轮即弃"
+    orchestration_persist_enabled: bool = Field(
+        True, description="把协作批次落库(memory/orchestration.db),跨轮可续跑"
+    )
+    orchestration_db_path: str = Field(
+        "", description="编排库路径,空 = <repo>/memory/orchestration.db"
+    )
+    orchestration_retention_days: int = Field(
+        14, ge=1, description="已收尾批次保留天数,过期清理"
+    )
+    orchestration_owner_stale_s: float = Field(
+        300.0, gt=0, description="批次心跳多久没更新视为已死(可续跑,秒)"
+    )
+    # 自动返工(docs/27 §6.5):验收不过换执行身份重做;0 = 关闭
+    subagent_max_rework_attempts: int = Field(
+        1, ge=0, description="单节点最多返工几次(1 = 最多执行 2 次)"
+    )
+    subagent_rework_total_budget: int = Field(
+        0, ge=0, description="整批返工总量上限,0 = 自动取 max(1, ⌈节点数/2⌉)"
     )
     # 目标循环:一轮没做完就继续做下一轮
     #
@@ -111,11 +176,34 @@ class Config(BaseSettings):
     goal_loop_enabled: bool = Field(
         True, description="Enable multi-round goal loop"
     )
-    goal_max_rounds: int = Field(
-        6, description="目标循环最多几轮(防烧钱)"
+    # 计量单位改成 step（docs/28 §2）：这是**步数预算**，不是"轮数"
+    goal_max_steps: int = Field(
+        120, ge=1, description="目标循环的步数预算(LLM 调用 + 工具执行)"
+    )
+    # 熔断 ≠ 预算：只在"模型疯了/代码死循环"时触发
+    goal_max_cycles: int = Field(
+        8, ge=1,
+        validation_alias=AliasChoices("goal_max_cycles", "goal_max_rounds"),
+        description="目标循环最多几个 cycle(熔断,不是预算)",
     )
     goal_time_budget_s: int = Field(
-        180, description="目标循环总时长预算(秒),超了就收尾"
+        300, description="目标循环总时长预算(秒),超了就收尾"
+    )
+    # 收敛判定与预算续借（docs/28 §4 / §3.3）
+    convergence_policy: Literal["v2", "legacy"] = Field(
+        "v2", description="收敛判定策略:v2 = 断言驱动(新), legacy = 旧 goal_done 语义"
+    )
+    auto_grant_steps: int = Field(
+        0, ge=0,
+        description="主链撞预算时自动追加的步数;0 = 不自动批(如实报告,由用户决定)",
+    )
+    no_progress_k: int = Field(
+        2, ge=1, description="连续几个 cycle 无新证据判为无进展"
+    )
+    # L3 策略自评：每次多一次模型调用。默认关 —— 关掉退化成确定性规则
+    # （动作签名重复 → 判 stuck），仍防打转，只是不会主动说"做不到"。
+    convergence_llm_judge_enabled: bool = Field(
+        False, description="L3 策略自评是否用 LLM（默认关，省一次调用）"
     )
     # 方法论自增长：做成一件多步任务后，把过程提炼成技能草稿
     #

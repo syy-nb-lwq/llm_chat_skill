@@ -73,13 +73,24 @@ class TurnPipelineMixin:
 
         # 让子智能体知道"这是谁在问"、"前面聊到哪了"
         try:
-            from core.subagents import set_current_context
+            from core.subagents import default_tree_state, push_tree, set_current_context
 
             # 共享主对话上下文 —— 否则子智能体不知道"发"指的是什么。
             # 给**快照**而不是本体:子智能体是并发跑的(gather),
             # 共享本体会看到互相穿插的消息列表。快照不带 sink,
             # 也不会把子智能体看到的东西再落一遍库。
             set_current_context(self.context.snapshot())
+            # 本次 turn 的委派树名额（docs/29 §5.3）：深度 × 扇出各自合法时
+            # 总量仍可能荒谬，节点数是最接近真实成本的那道闸门。
+            push_tree(default_tree_state())
+            # 预算树根：一次 turn 一个，额度 = 目标循环的步数预算。
+            # 关掉开关就退化成"各节点独立记账"（改造前的行为）。
+            from infra.config import config as cfg
+
+            if bool(getattr(cfg, "subagent_budget_tree_enabled", True)):
+                from core.budget_tree import make_root, push_budget_node
+
+                push_budget_node(make_root(self._goal_max_steps()))
         except Exception as exc:
             downgrade(exc, where='core/agent.py')
 
@@ -91,6 +102,7 @@ class TurnPipelineMixin:
             emit=emit,
             enabled=self._goal_loop_enabled(),
             max_rounds=self._goal_max_rounds(),
+            max_steps=self._goal_max_steps(),
             budget_s=self._goal_budget_s(),
             is_clarify=lambda p: getattr(p, "intent", None) == IntentType.CLARIFY,
         )

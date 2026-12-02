@@ -10,6 +10,7 @@ export const EV = Object.freeze({
   BUDGET_EXHAUSTED: 'budget_exhausted',
   CLARIFICATION_REQUEST: 'clarification_request',
   CONNECTED: 'connected',
+  DELEGATION_DECIDED: 'delegation_decided',
   DISCONNECTED: 'disconnected',
   ERROR: 'error',
   FEEDBACK_ACK: 'feedback_ack',
@@ -42,6 +43,7 @@ export const EV = Object.freeze({
 export const STREAM_EVENTS = Object.freeze([
   'clarification_request',
   'connected',
+  'delegation_decided',
   'disconnected',
   'error',
   'feedback_ack',
@@ -89,6 +91,7 @@ export const ALL_EVENTS = Object.freeze([
   'budget_exhausted',
   'clarification_request',
   'connected',
+  'delegation_decided',
   'disconnected',
   'error',
   'feedback_ack',

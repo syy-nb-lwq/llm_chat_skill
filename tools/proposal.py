@@ -587,11 +587,17 @@ def materialize_code(proposal: ToolProposal) -> str:
     目录用 `tools/`，避免和用户自己的脚本混在一起。
     """
     from tools.script_writer import workspace_dir
+    from core.workspace_paths import WorkspacePathError, guard_write
 
     rel = f"tools/{proposal.name}.py"
-    target = workspace_dir() / rel
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        # `tools/` 是基础设施目录，默认不接收产物 —— 这里是它唯一的合法写入方，
+        # 所以显式放行；名字仍然要过格式校验（proposal.name 来自 LLM）。
+        target = guard_write(rel, workspace_dir(), allow_reserved=("tools",),
+                             make_parents=True)
+    except WorkspacePathError as exc:
+        raise ToolSpecError(f"工具脚本路径非法: {exc}") from exc
+    try:
         header = (
             f"# 由 agent 创建的工具: {proposal.name}\n"
             f"# 用途: {proposal.description[:120]}\n"

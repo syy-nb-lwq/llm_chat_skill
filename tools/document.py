@@ -39,6 +39,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.path_resolver import resolve_input
+
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from core.exception_policy import downgrade
 
@@ -590,7 +592,11 @@ class ReadDocumentTool(Tool):
                 ToolParam(
                     name="path",
                     type="string",
-                    description="文件路径(绝对或相对当前工作目录)",
+                    description=(
+                        "文件路径。推荐给绝对路径；相对路径会依次在"
+                        "「进程当前目录 / 工作区 / 授权目录」下查找，"
+                        "带盘目录名（如 llm_chat_workspace/…）也能识别。"
+                    ),
                     required=True,
                 ),
                 ToolParam(
@@ -620,9 +626,13 @@ class ReadDocumentTool(Tool):
         path_str = str(kwargs.get("path") or "").strip()
         if not path_str:
             return ToolResult(success=False, error="path 不能为空")
-        path = Path(path_str).expanduser()
-        if not path.is_absolute():
-            path = Path.cwd() / path
+        # 相对路径不能只按 cwd 算（后端 cwd 是仓库根，用户工程在授权目录里），
+        # 否则同一个路径 read_file 找得到、read_document 找不到 —— 模型会判定
+        # "是我路径写错了"，然后换工具反复勘察。详见 core/path_resolver.py。
+        resolution = resolve_input(path_str)
+        if not resolution.ok:
+            return ToolResult(success=False, error=resolution.explain(path_str))
+        path = resolution.path
 
         try:
             result = parse_document(path)
@@ -695,9 +705,13 @@ class LocateDocumentTool(Tool):
         path_str = str(kwargs.get("path") or "").strip()
         if not path_str:
             return ToolResult(success=False, error="path 不能为空")
-        path = Path(path_str).expanduser()
-        if not path.is_absolute():
-            path = Path.cwd() / path
+        # 相对路径不能只按 cwd 算（后端 cwd 是仓库根，用户工程在授权目录里），
+        # 否则同一个路径 read_file 找得到、read_document 找不到 —— 模型会判定
+        # "是我路径写错了"，然后换工具反复勘察。详见 core/path_resolver.py。
+        resolution = resolve_input(path_str)
+        if not resolution.ok:
+            return ToolResult(success=False, error=resolution.explain(path_str))
+        path = resolution.path
 
         try:
             result = parse_document(path)

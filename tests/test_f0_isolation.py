@@ -63,13 +63,111 @@ def test_run_dir_is_scoped_per_session():
     """执行目录按会话分区 —— 并发时不会抢同一个 main.py。"""
     from tools.python_exec import _run_dir
 
-    set_exec_context(session_id="s1")
-    d1 = _run_dir()
-    set_exec_context(session_id="s2")
-    d2 = _run_dir()
+    tokens = set_exec_context(session_id="s1")
+    try:
+        d1 = _run_dir()
+    finally:
+        reset_exec_context(tokens)
+
+    tokens = set_exec_context(session_id="s2")
+    try:
+        d2 = _run_dir()
+    finally:
+        reset_exec_context(tokens)
+
     assert d1 != d2
-    assert d1.name != "default"
-    assert d2.parent.name == "_run"
+    assert d1.name == "main", "没指定 agent 时落到 main（与主链一致）"
+    # 结构：_run/<会话>/<agent> —— `_run` 现在在祖父层
+    assert d1.parent.parent.name == "_run"
+
+
+def test_run_dir_separates_agents_in_same_session(workspace):
+    """同一会话里，主链和子智能体各有执行目录。
+
+    旧口径靠"脚本名带 execution_id 后缀"做 agent 隔离 —— 那只护住**脚本文件
+    本身**。脚本里 `Path("output/x.mp4").write_text(...)` 这种相对路径仍落在
+    同一个目录：main 和三个子智能体并发时四份产物互相覆盖，产物收集又按 mtime
+    差集，用户只会看到最后一份。
+    """
+    from tools.python_exec import _run_dir
+
+    tokens = set_exec_context(session_id="s1", agent_id="main")
+    try:
+        main_dir = _run_dir()
+    finally:
+        reset_exec_context(tokens)
+
+    tokens = set_exec_context(session_id="s1", agent_id="sub_1a2b3c4d")
+    try:
+        sub_dir = _run_dir()
+    finally:
+        reset_exec_context(tokens)
+
+    assert main_dir != sub_dir, "同一会话的父子智能体不能共用一个执行目录"
+    assert main_dir.parent == sub_dir.parent, "同一会话仍应在同一个作用域下"
+    assert main_dir.name == "main"
+    assert sub_dir.name == "sub_1a2b3c4d"
+
+
+def test_run_dir_slugs_awkward_agent_ids():
+    """返工 attempt 的 id 形如 `t0003@r2`，`@` 不能原样当目录名。"""
+    from core.exec_context import agent_dir_name
+
+    assert agent_dir_name("t0003@r2") == "t0003_r2"
+    assert agent_dir_name("t0003@r2") != agent_dir_name("t0003@r3")
+
+
+def test_missing_agent_shares_main_dir():
+    """没设 agent 的旧调用路径与显式 main 落同一目录（不改变既有行为）。"""
+    from core.exec_context import DEFAULT_AGENT_DIR, agent_dir_name
+
+    assert DEFAULT_AGENT_DIR == "main"
+    assert agent_dir_name("") == "main"
+    assert agent_dir_name("   ") == "main"
+
+
+def test_read_file_resolves_relative_to_exec_dir(workspace):
+    """脚本写到相对路径，read_file 必须读到同一份。
+
+    两个工具各自拼路径迟早算岔，表现是"脚本写完，read_file 说文件不存在"。
+    所以 read_file 的候选根必须包含 `python_exec.run_dir()`。
+    """
+    from tools.file_read import resolve_path
+    from tools.python_exec import run_dir
+
+    tokens = set_exec_context(session_id="s1", agent_id="sub_x")
+    try:
+        d = run_dir()
+        (d / "output").mkdir(parents=True, exist_ok=True)
+        (d / "output" / "x.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+        hit, tried = resolve_path("output/x.csv")
+    finally:
+        reset_exec_context(tokens)
+
+    assert hit is not None, f"没命中，试过的位置：{tried}"
+    assert "a,b" in hit.read_text(encoding="utf-8")
+
+
+def test_legacy_run_files_still_resolve(workspace):
+    """改造前落在 `_run/<会话>/` 的文件还能读到。
+
+    agent 这一层是后加的。已经跑过的会话里，产物在上层目录；
+    如果只有新目录在候选根里，之前生成的文件会"突然读不到" ——
+    用户看到的是"上次做的东西不见了"。
+    """
+    from tools.file_read import resolve_path
+
+    tokens = set_exec_context(session_id="s1", agent_id="sub_x")
+    try:
+        legacy = workspace / "_run" / get_exec_context().scope_key
+        legacy.mkdir(parents=True, exist_ok=True)
+        (legacy / "old.csv").write_text("old,data\n", encoding="utf-8")
+        hit, tried = resolve_path("old.csv")
+    finally:
+        reset_exec_context(tokens)
+
+    assert hit is not None, f"旧布局文件没命中，试过：{tried}"
+    assert "old,data" in hit.read_text(encoding="utf-8")
 
 
 def test_two_sessions_python_exec_do_not_cross_contaminate():

@@ -35,6 +35,7 @@ from typing import List, Optional
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from core.exception_policy import downgrade
+from core.workspace_paths import WorkspacePathError, guard_write, real
 
 
 #: 拒绝登记的文件名模式（大小写不敏感）
@@ -204,10 +205,14 @@ class PublishArtifactTool(Tool):
 
         dest = dest_root / rel
         try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if src.resolve() != dest.resolve():
+            # 走统一守卫：`rel` 的字符串合法不代表落点合法 —— 如果 `output/`
+            # 被换成了指向工作区外的软链，只有 realpath 之后比对才看得出来。
+            dest = guard_write(rel, dest_root, make_parents=True)
+            if real(src) != real(dest):
                 shutil.copy2(src, dest)
-        except Exception as exc:
+        except WorkspacePathError as exc:
+            return ToolResult(success=False, error=f"产物落点非法：{exc}")
+        except (OSError, shutil.Error) as exc:
             self.logger.warning("PublishArtifact", f"复制失败 {src} -> {dest}: {exc}")
             return ToolResult(success=False, error=f"复制失败：{exc}")
 

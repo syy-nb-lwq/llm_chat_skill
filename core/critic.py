@@ -9,6 +9,14 @@ from infra.logger import get_logger
 from tools.base import ToolResult
 
 
+#: 低于这个成功率才算"这一轮真的出问题了"，值得进失败账本。
+#:
+#: 为什么不是 `< 1.0`：一轮十几个工具里错一个路径是常态，rate=0.93 记成 failure
+#: 会让账本里全是噪声（实机 2026-12-02 就是这么记的）。介于两者之间的情况
+#: 仍然有日志和 trace，只是不占失败账本的坑。
+FAILURE_RATE_THRESHOLD = 0.7
+
+
 @dataclass
 class EvaluationResult:
     """评估结果"""
@@ -143,11 +151,12 @@ class ExecutionCritic:
                 )
                 return False
 
-        # 1. 失败情况:记录失败(success_rate < 1.0 **或被用户纠正**)
+        # 1. 失败情况:记录失败
         #
-        # 被纠正是比"工具失败"更强的信号:工具全调通了但答案是错的,
-        # 在旧逻辑里会被记成"成功",学习系统就永远学不到这件事。
-        if success_rate < 1.0 or user_corrected:
+        # `success_rate < 1.0` 是旧判据，太松：实机一轮 14 个工具里 1 个路径读错
+        # （rate=0.93）也整轮记 failure，失败账本被这种噪声稀释，真故障反而看不出。
+        # 现在只有**过半数工具挂掉**或被用户纠正才进账本；介于中间的只留日志与 trace。
+        if success_rate < FAILURE_RATE_THRESHOLD or user_corrected:
             if _safe_write(
                 "失败记录",
                 self.memory.record_failure,
@@ -167,9 +176,38 @@ class ExecutionCritic:
                 turn_id=context.turn_id,
             ):
                 records_generated.append("failure_record")
+        elif success_rate < 1.0:
+            # 有个别工具失败但整体做完了 —— 留一条日志，不污染失败账本
+            self.logger.info(
+                "ExecutionCritic",
+                f"部分工具失败(rate={success_rate:.2f})，只记日志不进失败账本",
+            )
 
         # 2. 有改进建议且置信度高:生成 SkillPatch
-        if suggestion and confidence >= 0.7:
+        #
+        # **必须先在生成之前判"这条建议能不能落地"。**
+        # 实机（2026-12-02 20:45）：14 个工具里错 1 个路径，`_analyze` 给出
+        # `{"type":"improve_skill","target_skill":"","recommendations":[...]}`，
+        # 而 `_extract_updates` 只认 method / capability / patterns → 永远 `{}`，
+        # 于是每轮都以"补丁没有可应用的字段"被拦，**却照样落一条 SkillPatch**。
+        # `memory/skill_patches/pending` 已经堆了 9 条空补丁，target_skill 全是 ""。
+        # 这些记录永远不会被用上，只会把真实故障淹掉。
+        patch_updates = self._extract_updates(suggestion) if suggestion else {}
+        patch_target = (context.selected_skill or "").strip()
+
+        if suggestion and confidence >= 0.7 and not patch_updates:
+            records_generated.append("patch_skipped_no_fields")
+            self.logger.info(
+                "ExecutionCritic",
+                f"建议只有自然语言描述，没有可应用字段，不生成补丁: {diagnosis[:80]}",
+            )
+        elif suggestion and confidence >= 0.7 and not patch_target:
+            records_generated.append("patch_skipped_no_target")
+            self.logger.info(
+                "ExecutionCritic",
+                f"没有选中技能，改技能无从下手，不生成补丁: {diagnosis[:80]}",
+            )
+        elif suggestion and confidence >= 0.7:
             patch = SkillPatch(
                 id=f"patch_{context.trace_id}_{datetime.now().strftime('%H%M%S')}",
                 trace_id=context.trace_id,
@@ -220,21 +258,25 @@ class ExecutionCritic:
             ):
                 records_generated.append("success_record")
 
-        # 4. 用户纠正:分析修正
+        # 4. 用户纠正:只留信号，不生成补丁
+        #
+        # 原来这里会造一条 `patch_type="fix_method"`、
+        # `suggestion={"type":"user_correction","content":...}` 的补丁。
+        # **它没有任何消费方**：审批接口只认 method / capability / patterns，
+        # 遇到它 `updates={}` → "批准成功但 applied=false"，等于点了个空按钮；
+        # 生成侧也永远凑不出可应用字段（纠正原文不是代码）。
+        # 实机 2026-12-02 21:32 又落了一条：`target_skill=""`，
+        # 混在真实故障里，只会让补丁清单看起来比实际严重。
+        #
+        # 纠正本身的价值已经在上面第 1 步落了失败记录（user_corrected=True +
+        # diagnosis 带原文），规划前的 hints 与自演化面板都能读到。这里只补一条
+        # 可检索的日志标记，让"这一轮被纠正过"在 trace 里一眼可见。
         if user_corrected and context.user_feedback:
-            patch = SkillPatch(
-                id=f"patch_{context.trace_id}_correction_{datetime.now().strftime('%H%M%S')}",
-                trace_id=context.trace_id,
-                timestamp=datetime.now().isoformat(),
-                target_skill=context.selected_skill or "",
-                patch_type="fix_method",
-                diagnosis=f"用户纠正: {context.user_feedback}",
-                suggestion={"type": "user_correction", "content": context.user_feedback},
-                confidence=0.85,
-                status="pending",
+            records_generated.append("correction_noted")
+            self.logger.info(
+                "ExecutionCritic",
+                f"用户纠正（不生成补丁）: {context.user_feedback[:120]}",
             )
-            if _safe_write("纠正补丁", self.memory.add_pending_patch, patch):
-                records_generated.append("patch_correction")
 
         result = EvaluationResult(
             trace_id=context.trace_id,
@@ -323,7 +365,11 @@ class ExecutionCritic:
 
     @staticmethod
     def _extract_updates(suggestion: Dict) -> Dict[str, object]:
-        """从 suggestion 中提取可应用的字段。"""
+        """从 suggestion 中提取可应用的字段。
+
+        只有这三类字段能被落到技能文件里。自然语言 `recommendations` 不行 ——
+        没人知道该往哪个文件的哪一行写。
+        """
         updates: Dict[str, object] = {}
         if "method" in suggestion:
             updates["method"] = suggestion["method"]
@@ -503,3 +549,26 @@ def build_execution_context(
         turn_id=turn_id,
         session_id=session_id,
     )
+
+
+def patch_is_actionable(
+    suggestion: Optional[Dict], target_skill: Optional[str]
+) -> bool:
+    """这条改进建议能不能真正落到某个技能上。
+
+    **判据只有一份，生成侧和清理侧共用。** 生成侧（`ExecutionCritic.evaluate`）
+    用它决定要不要落库；清理侧（`core/patch_maintenance.py`）用它判断存量记录
+    是不是空壳。两边各写一份的话，迟早出现"生成时拦住了、清理时没认出来"。
+
+    两个必要条件：
+    1. 有目标技能 —— 不知道改哪个文件，任何字段都无处安放。
+    2. `suggestion` 里至少有一个可应用字段（method / capability / patterns）——
+       只有自然语言 `recommendations` 时，没人知道该往哪儿写。
+
+    2026-11-18～12-02 的 13 条存量补丁全部 `target_skill=""` 且只有
+    recommendations，就是这条判据的反面样本。
+    """
+    if not (target_skill or "").strip():
+        return False
+    updates = ExecutionCritic._extract_updates(suggestion or {})
+    return bool(updates)

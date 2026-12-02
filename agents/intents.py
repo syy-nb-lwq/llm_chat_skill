@@ -162,7 +162,54 @@ async def classify_l1(
         return None
 
 
+#: 「这件事已经做完了」这类**状态断言**的说法。
+#:
+#: 为什么要单独识别：实机踩过一次（2026-12-02 20:46）。用户说
+#: 「所有的代码都完成了」，而同一会话一分钟前 agent 自己刚说「`core/`、`tools/`
+#: 仍是空的」。这句话被 L1 判成 chitchat（0.70）→ 不进 L2 → 零工具调用 →
+#: agent 直接回「收到，代码已全部完成」。**只要一句话不像命令，就完全放弃核实。**
+_STATE_CLAIM_PATTERNS = (
+    r"(都|已经|全部|全都)?(做|写|改|加|弄|装)(完|好|上)(了|啦|吧)?",
+    r"(已经|全部|都)?完成(了|啦)?",
+    r"已经(存在|有了|删|清理|跑通|通过|可用)",
+    r"(删|清理)(掉|除)(了|啦)",
+    r"(不存在|没有了|都没有|全空|还是空|空的)",
+    r"\b(done|completed|finished|already exists|does not exist)\b",
+)
+
+#: 祈使句标志 —— 「帮我完成这个」是任务，不是断言
+_IMPERATIVE_MARKERS = ("帮我", "请你", "麻烦", "给我", "替我", "能不能", "可以帮", "再帮我")
+
+
+def looks_like_state_claim(text: str) -> bool:
+    """这句话是不是在**陈述某件工作的状态**（而不是在下命令）。
+
+    只做"要不要去核实"的判断，不判断真假 —— 真假由工具结果说了算。
+    """
+    import re
+
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    if any(m in raw for m in _IMPERATIVE_MARKERS):
+        return False        # 「帮我把它完成」是在派活，不是在断言
+    return any(re.search(p, raw, re.I) for p in _STATE_CLAIM_PATTERNS)
+
+
+#: 追加给规划层的强约束：有断言就必须先核实
+VERIFY_CONSTRAINT_BLOCK = """## 【本轮硬约束】用户在做状态断言，必须先核实
+
+用户这句话是在**陈述某个工作的状态**（做完了 / 已经存在 / 都没有），不是在下命令。
+你现在**看不到**磁盘的真实情况，直接确认就是在附和。
+
+请规划**至少一个读工具**去核实（`list_directory` / `directory_tree` /
+`read_text_file` / `read_file`），参数指向这件事应该落在的那个目录。
+核实完再回答；如果和用户说的不一致，回答里要如实指出，并给出你看到的证据。
+"""
+
+
 def recent_turns(context: Optional[Context], limit: int = 2) -> List[Dict[str, str]]:
+
     """取最近几轮对话（给 L1 做上下文参考）。"""
     if context is None or len(context) == 0:
         return []

@@ -139,14 +139,19 @@ def test_capability_matrix_covers_all_capabilities():
 # ============================================================
 
 def test_budget_fits_within():
-    parent = Budget(max_rounds=4, max_seconds=120, max_tool_calls=20)
-    ok, reason = Budget(max_rounds=4, max_seconds=100, max_tool_calls=20).fits_within(parent)
+    parent = Budget(max_steps=4, max_seconds=120, max_tool_calls=20)
+    ok, reason = Budget(max_steps=4, max_seconds=100, max_tool_calls=20).fits_within(parent)
     assert ok, reason
 
-    ok, reason = Budget(max_rounds=5).fits_within(parent)
-    assert not ok and "max_rounds" in reason
+    ok, reason = Budget(max_steps=5).fits_within(parent)
+    assert not ok and "max_steps" in reason
 
-    ok, reason = Budget(max_seconds=121).fits_within(parent)
+    # 旧名 max_rounds 仍可构造，且映射到 max_steps（docs/28 §2）
+    assert Budget(max_rounds=5).max_steps == 5
+    ok, reason = Budget(max_rounds=5).fits_within(parent)
+    assert not ok and "max_steps" in reason
+
+    ok, reason = Budget(max_seconds=121, max_steps=4).fits_within(parent)
     assert not ok and "max_seconds" in reason
 
 
@@ -325,7 +330,7 @@ def test_declared_wiring_matches_reality():
 
     # 声明的“主链直接 import”模块（与 __init__.py 的表格一致）
     # context / memory 是经 sources 间接使用，不算直接引用
-    declared = {"roles", "sources"}
+    declared = {"roles", "sources", "runtime"}
 
     assert actual == declared, (
         f"接线实践 {sorted(actual)} 与包声明 {sorted(declared)} 不一致；"

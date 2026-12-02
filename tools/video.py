@@ -178,15 +178,19 @@ def _resolve_input(raw: str) -> Optional[Path]:
 def _output_path(name: str) -> Optional[Path]:
     """输出一律落在产物区的 output/ 下（这样界面能直接下载）。"""
     from tools.script_writer import workspace_dir
+    from core.workspace_paths import WorkspacePathError, guard_write
 
     base = (name or "").strip().replace("\\", "/").split("/")[-1]
     if not base or base in (".", ".."):
         return None
     if not base.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
         base += ".mp4"
-    dest = Path(workspace_dir()) / "output" / base
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    return dest
+    try:
+        # 和另外三条写路径同一个裁决点：名字里带 `:`（ADS）、软链指向外面，都拦
+        return guard_write(Path("output") / base, Path(workspace_dir()),
+                           make_parents=True)
+    except WorkspacePathError:
+        return None
 
 
 # ============================================================

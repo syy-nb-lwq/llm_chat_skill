@@ -128,6 +128,7 @@ class ManagerPlanningMixin:
         allowed_tools: Optional[List[str]] = None,
         allowed_skills: Optional[List[str]] = None,
         context_blocks: Optional[List[Dict[str, Any]]] = None,
+        constraint_block: str = "",
     ) -> Optional[PlanResult]:
         """L2 规划层（受限版入口）。
 
@@ -148,6 +149,7 @@ class ManagerPlanningMixin:
                 intent_hint=intent_hint,
                 profile_block=profile_block,
                 prior_findings=prior_findings,
+                constraint_block=constraint_block,
             )
         finally:
             for token in reversed(tokens):
@@ -164,6 +166,7 @@ class ManagerPlanningMixin:
         intent_hint: Optional[IntentDecision] = None,
         profile_block: str = "",
         prior_findings: str = "",
+        constraint_block: str = "",
     ) -> Optional[PlanResult]:
         """L2 规划层:规划要调哪些工具、用哪个技能。
 
@@ -181,6 +184,7 @@ class ManagerPlanningMixin:
             intent_hint=intent_hint,
             profile_block=profile_block,
             prior_findings=prior_findings,
+            constraint_block=constraint_block,
         )
         if llm_plan is None:
             return PlanResult(
@@ -204,6 +208,7 @@ class ManagerPlanningMixin:
         intent_hint: Optional[IntentDecision],
         profile_block: str,
         prior_findings: str,
+        constraint_block: str = "",
     ) -> Tuple[str, Optional[Dict[str, Any]], str]:
         """拼提示词、调规划模型。
 
@@ -231,6 +236,7 @@ class ManagerPlanningMixin:
                     self._build_user_prompt(
                         enriched_input, context, intent_hint, profile_block,
                         prior_findings=prior_findings,
+                        constraint_block=constraint_block,
                     ),
                     self.plan_schema,
                 )
@@ -269,6 +275,22 @@ class ManagerPlanningMixin:
                 f"选中的技能未进入召回 top-{self.SKILL_DETAIL_TOP_K}: {skill_name}"
                 f"(只有目录信息,没有方法细节)",
             )
+            # **没方法细节就别带进本轮。**
+            #
+            # 提示词里的技能段只对召回 top-k 展开方法，其余只有一行目录名。
+            # 于是"选中但没召回"等于选了个空壳：占着 `selected_skill` 的位置、
+            # 让下游以为有方法论可用（技能质量账本还会记一次使用），
+            # 实际上一句方法都没注入（实机日志 2026-12-02 就有这条）。
+            # 例外：技能自带结构化 steps（DAG 能直接执行），那是真能用的。
+            try:
+                if not selected_skill.has_structured_steps():
+                    self.logger.info(
+                        "Manager", f"技能 {skill_name} 只有目录信息，本轮不带入"
+                    )
+                    return None
+            except (AttributeError, TypeError) as exc:
+                downgrade(exc, where="agents/manager_planning.py::_resolve_skill")
+                return None
         return selected_skill
 
     def _build_plan_result(
@@ -398,6 +420,7 @@ class ManagerPlanningMixin:
         intent_hint: Optional[IntentDecision] = None,
         profile_block: str = "",
         prior_findings: str = "",
+        constraint_block: str = "",
     ) -> str:
         """把上下文历史对话 + L1 判别结果 + 用户画像 + 前几轮结果拼到 user_input。
 
@@ -421,12 +444,15 @@ class ManagerPlanningMixin:
         if blocks:
             return self._build_from_blocks(
                 user_input, blocks, intent_hint=hint_block,
-                findings_block=findings_block,
+                findings_block="\n\n".join(
+                    x for x in (findings_block, (constraint_block or "").strip()) if x
+                ),
             )
 
         prefix = "\n\n".join(
             x for x in (
-                system_block, hint_block, summary_block, profile_block, findings_block
+                system_block, hint_block, summary_block, profile_block,
+                findings_block, (constraint_block or "").strip(),
             ) if x
         )
 

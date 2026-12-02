@@ -177,10 +177,15 @@ def is_secret_file(path: Path) -> bool:
 # ============================================================
 
 def _candidate_roots() -> List[Path]:
-    """相对路径的搜索顺序:cwd → workspace/_run → workspace。
+    """相对路径的搜索顺序:cwd → 当前执行目录 → workspace/_run → workspace。
 
-    顺序有讲究:agent 通过 `python_exec` 写出来的文件落在 `_run`,
-    而工作区清单里列的是 workspace 根下的文件 —— 两个都得能命中。
+    顺序有讲究:agent 通过 `python_exec` 写出来的文件落在执行目录
+    （`_run/<会话>/<agent>`），而工作区清单里列的是 workspace 根下的文件 ——
+    两个都得能命中。
+
+    "当前执行目录"必须走 `python_exec.run_dir()` 而不是自己拼：执行目录的构成
+    刚加了一层 agent 隔离，两边各算一次迟早算岔，表现为"脚本写完，read_file 说
+    文件不存在"。
     """
     roots: List[Path] = []
     try:
@@ -191,6 +196,21 @@ def _candidate_roots() -> List[Path]:
         from tools.script_writer import workspace_dir
 
         ws = Path(workspace_dir())
+        try:
+            from tools.python_exec import run_dir
+
+            roots.append(run_dir())
+        except (ImportError, AttributeError, OSError, RuntimeError) as exc:
+            # 拿不到执行目录不致命：下面还有 `_run` 与 workspace 两级兜底
+            downgrade(exc, where='tools/file_read.py')
+        # 兼容改造前的布局：agent 这一层是后加的，历史文件还在
+        # `_run/<会话>/` 里。不补这条，之前会话里生成的文件会"突然读不到"。
+        try:
+            from core.exec_context import current_scope_key
+
+            roots.append(ws / "_run" / current_scope_key())
+        except (ImportError, AttributeError, RuntimeError) as exc:
+            downgrade(exc, where='tools/file_read.py')
         roots.append(ws / "_run")
         roots.append(ws)
     except Exception as exc:
@@ -235,6 +255,18 @@ def resolve_path(raw: str) -> Tuple[Optional[Path], List[str]]:
             tried.append(str(cand))
             if cand.exists():
                 return cand, tried
+
+    # 最后交给统一解析器：它还会试 MCP 授权目录，并处理
+    # `llm_chat_workspace/workspace/x` 这种"第一段就是根目录名"的写法。
+    # 两边各写一套，迟早会出现"read_file 读得到、read_document 读不到"。
+    from core.path_resolver import resolve_input
+
+    shared = resolve_input(raw)
+    for cand in shared.tried:
+        if cand not in tried:
+            tried.append(cand)
+    if shared.ok:
+        return shared.path, tried
 
     return None, tried
 

@@ -127,16 +127,24 @@ def ensure_builtin_tools(hub: "ToolHub") -> bool:
         # 子智能体:把互不依赖的子任务派出去并行做
         if config.subagents_enabled:
             from core.subagents import get_subagent_pool
-            from tools.subagent_tool import RunSubAgentsTool, SubAgentStatusTool
+            from tools.subagent_tool import (
+                ResumeSubAgentsTool,
+                RunSubAgentsTool,
+                SubAgentStatusTool,
+            )
 
             # 池子的限制来自配置,而不是写死在代码里
             pool = get_subagent_pool()
             pool.max_concurrent = max(1, int(config.subagent_max_concurrent))
             pool.max_depth = max(0, int(config.subagent_max_depth))
             pool.timeout_s = float(config.subagent_timeout_s)
+            # 步数：角色预算优先，这里只设上限熔断（docs/28 D2）
+            pool.max_steps = max(1, int(config.subagent_max_steps))
+            pool.max_cycles_fuse = max(1, int(config.subagent_max_cycles_fuse))
 
             _register_if_absent(RunSubAgentsTool())
             _register_if_absent(SubAgentStatusTool())
+            _register_if_absent(ResumeSubAgentsTool())
     except Exception as exc:
         ok = False
         downgrade(exc, where='tools/builtin.py')

@@ -36,7 +36,16 @@ from typing import Any, Callable, Dict, List, Optional
 
 from contextvars import ContextVar
 
-from core.events import EV_SUBAGENT_DONE, EV_SUBAGENT_PROGRESS, EV_SUBAGENT_SPAWNED
+from core.events import (
+    EV_DELEGATION_DECIDED,
+    EV_SUBAGENT_DONE,
+    EV_SUBAGENT_PROGRESS,
+    EV_SUBAGENT_SPAWNED,
+)
+from core.agentkit.runtime import CollaborationSession
+from core.convergence import AttemptPolicy, make_llm_judge, reason_text, run_attempt
+from core.budget_tree import current_budget_node, push_budget_node, reset_budget_node
+from core.step_ledger import StepLedger
 from infra.logger import get_logger
 from core.exception_policy import downgrade
 
@@ -60,21 +69,212 @@ def get_current_context() -> Any:
     return _current_context.get()
 
 
+# ===== 委派深度（docs/29 §5.1）=====
+#
+# `depth` 必须真实传递，不能像旧代码那样在工具层写死 1：
+# 写死的话，第三层调工具时算出来还是 1，"深度到顶"的判断整体失效。
+# 与 `_current_context` 同一套路（asyncio 建任务时会复制上下文）。
+_current_depth: ContextVar[int] = ContextVar("dsh_subagent_depth", default=0)
+
+
+def current_depth() -> int:
+    """当前所在的委派层号：`main` 是 0，它派出去的是 1，再派是 2。"""
+    return _current_depth.get()
+
+
+def push_depth(depth: int):
+    """设置本层深度，返回 token（用完必须 reset，放在 finally 里）。"""
+    return _current_depth.set(max(0, int(depth)))
+
+
+# ===== 当前执行者是谁的岗位（docs/29 §3.4 越权校验的输入）=====
+#
+# 没有它，`build_plan(parent_role=)` 的越权校验就是死代码：
+# 调用点拿不到"派活的人是什么角色"，只能不传，校验永远不触发。
+_current_role: ContextVar[str] = ContextVar("dsh_subagent_role", default="")
+
+
+def current_role() -> str:
+    """当前执行者的角色 id；main（无岗位）返回空串。"""
+    return _current_role.get()
+
+
+def push_role(role_id: str):
+    """设置当前岗位，返回 token（用完必须 reset，放在 finally 里）。"""
+    return _current_role.set(str(role_id or ""))
+
+
+def reset_role(token) -> None:
+    try:
+        _current_role.reset(token)
+    except (ValueError, RuntimeError) as exc:  # token 已用过 / 跨上下文，忽略
+        downgrade(exc, where="core/subagents.py::role")
+
+
+# ===== 委派树容量（docs/29 §5.3 第三道闸门）=====
+
+
+@dataclass
+class TreeState:
+    """一次 turn 内的委派树状态。
+
+    为什么单独限制节点数：深度 3 × 扇出 4 理论上有 85 个节点，
+    每节点至少 15 步 → 1200+ 步，而深度和扇出**各自都合法**。
+    节点总数是最接近真实成本的那道闸门。
+
+    用可变对象 + contextvar 传递：asyncio 复制上下文时拷的是**引用**，
+    所以整棵树共享同一个 `ids`，计数才准。
+    """
+
+    max_nodes: int = 12
+    ids: set = field(default_factory=set)
+
+    def size(self) -> int:
+        return len(self.ids)
+
+    def can_grow(self) -> bool:
+        return len(self.ids) < max(1, int(self.max_nodes))
+
+    def register(self, node_id: str) -> bool:
+        """登记一个节点；满了返回 False（调用方据此拒绝派生）。"""
+        if not node_id:
+            return False
+        if node_id in self.ids:
+            return True
+        if not self.can_grow():
+            return False
+        self.ids.add(node_id)
+        return True
+
+
+_tree_state: ContextVar[Optional[TreeState]] = ContextVar("dsh_tree_state", default=None)
+
+
+def current_tree() -> Optional[TreeState]:
+    return _tree_state.get()
+
+
+def push_tree(state: Optional[TreeState]):
+    """设置本 turn 的树状态，返回 token。"""
+    return _tree_state.set(state)
+
+
+def default_tree_state() -> Optional[TreeState]:
+    """按配置造一份树状态；配置不可用时退回默认 12 个节点。"""
+    try:
+        from infra.config import config
+
+        nodes = int(getattr(config, "subagent_max_tree_nodes", 12) or 12)
+    except (ImportError, AttributeError, TypeError, ValueError):
+        nodes = 12
+    return TreeState(max_nodes=max(1, nodes))
+
+
+def _current_parent_id() -> str:
+    """当前执行者是谁 —— 它就是新派生节点的父。
+
+    取 `exec_context.current_agent_id()`：`_run_one` 已经按 `task.id` 设过，
+    所以子智能体派活时这里拿到的就是它自己的 id（docs/29 §7.4）。
+    """
+    try:
+        from core.exec_context import current_agent_id
+
+        return str(current_agent_id() or "")
+    except (ImportError, AttributeError):
+        return ""
+
+
 # ===== 状态 =====
 
 STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
 STATUS_DONE = "done"
+#: 部分验收项通过（docs/25 决策 #3：可用、解锁下游，但不算完成）
+STATUS_PARTIAL = "partial"
 STATUS_FAILED = "failed"
 STATUS_TIMEOUT = "timeout"
 
 
 #: 子智能体默认限制
-DEFAULT_MAX_DEPTH = 1
+#:
+#: `DEFAULT_MAX_DEPTH=3` 表示"main → 协调者 → 执行者"三层（docs/29 §5.2）。
+#: 取 2 的话协调者派不出执行者，分层等于没用；绝大多数 turn 仍然只长到 1 层。
+DEFAULT_MAX_DEPTH = 3
 DEFAULT_MAX_CONCURRENT = 3
 DEFAULT_TIMEOUT_S = 90
-#: 子智能体自己的工具轮次（比主智能体少，够用即可）
-DEFAULT_SUBAGENT_ROUNDS = 2
+#: 步数预算（docs/28 §2：预算单位是 step，不是「轮」）。
+#: 角色自己的 `budget.max_steps` 才准，这里只是池子的**上限熔断**。
+DEFAULT_SUBAGENT_STEPS = 120
+#: cycle 熔断（不是预算）
+DEFAULT_SUBAGENT_CYCLES_FUSE = 30
+
+
+def _llm_judge_enabled() -> bool:
+    """L3 策略自评是否用 LLM（默认关：每次要多一次模型调用，成本高）。
+
+    关掉不等于没有 L3 —— 退化成确定性规则（动作签名重复 → 判 stuck），
+    仍能防"原地打转"，只是不会主动说"我做不到"。
+    """
+    try:
+        from infra.config import config
+
+        return bool(getattr(config, "convergence_llm_judge_enabled", False))
+    except (ImportError, AttributeError):
+        return False
+
+
+#: 发事件时可能踩到的错（回调里抛什么都可能）—— 精确元组，不写裸 except
+_EMIT_ERRORS = (AttributeError, TypeError, ValueError, RuntimeError, OSError)
+
+
+def _delegate_enabled() -> bool:
+    """委派授权总开关（docs/29 §13）。
+
+    **异常/缺键一律返回 False**：宁可派不出活，也不要误派。
+    这和 `_llm_judge_enabled` 的"关掉更安全"是同一条思路。
+    """
+    try:
+        from infra.config import config
+
+        return bool(getattr(config, "subagent_delegate_enabled", False))
+    except (ImportError, AttributeError):
+        return False
+
+
+def _failed_children(task: SubAgentTask) -> List[Dict[str, Any]]:
+    """子任务里"没成"的那些。
+
+    `partial` 不算失败：它已经解锁下游（docs/25 决策 #3），
+    把它当失败会让父节点反复补做一个本来就不需要全须全尾的任务。
+    """
+    return [
+        c for c in (getattr(task, "children_summary", None) or [])
+        if str((c or {}).get("status") or "") not in ("ok", "partial")
+    ]
+
+
+def _reason_line(outcome) -> str:
+    """没有 findings 时，至少把"为什么停"说清楚，别留空结论。"""
+    parts = [f"（未产出可用结论：{reason_text(outcome.stop_reason)}"]
+    if outcome.why:
+        parts.append(f"，{outcome.why}")
+    parts.append("）")
+    return "".join(parts)
+
+
+def _failure_note(outcome) -> str:
+    """失败要能说清"还差哪几项" —— 用户最需要的是这个。"""
+    note = f"{reason_text(outcome.stop_reason)}（共 {outcome.cycles} 轮"
+    if outcome.grants:
+        note += f"，续借 {outcome.grants} 次"
+    note += "）"
+    failed = outcome.failed_checks()
+    if failed:
+        items = [f"{f.get('check_id')}: {f.get('detail')}" for f in failed[:3]]
+        note += "；未通过: " + "；".join(items)
+    if outcome.why:
+        note += f"；{outcome.why}"
+    return note
 
 
 @dataclass
@@ -95,13 +295,38 @@ class SubAgentTask:
     tool_calls: List[str] = field(default_factory=list)
     #: 最近在做什么（进度，供主智能体探测）
     progress: str = ""
+    #: 跑了几个 cycle（旧名 rounds 保留兼容读）
     rounds: int = 0
+    #: 花了几步（LLM 调用 + 工具执行，docs/28 §2 —— 这才是预算单位）
+    steps: int = 0
+    #: 终止原因（docs/28 §4.4 的封闭枚举；空 = 还没收尾）
+    stop_reason: str = ""
+    #: 每条验收断言的判定明细（docs/28 §4.1）
+    checks: List[Dict[str, Any]] = field(default_factory=list)
     started_at: float = 0.0
     finished_at: float = 0.0
     #: 本次实际注入的上下文字符数（看"按需投喂"有没有真的生效）
     context_chars: int = 0
     #: 注入日志（哪些块给了、哪些被裁）
     context_dropped: int = 0
+    #: 这是第几次尝试（1 = 首次；2+ = 返工，docs/27 §2）
+    attempt: int = 1
+    #: 图节点 id（返工时 `id` 是 `t0003@r2`，节点仍是 `t0003`）
+    node_id: str = ""
+    #: 派生它的那个节点（main 派出的为空）。**观测树的唯一依据**（docs/29 §7.4）
+    parent_id: str = ""
+    #: 它派出去的节点 id（运行期动态追加）
+    child_ids: List[str] = field(default_factory=list)
+    #: 本节点**有没有派活权**（= 工具表里有没有 run_subagents）。
+    #: 注意这是「权限」，不是「事实」—— 有权限但没派，不能算"声称已委派"。
+    can_delegate: bool = False
+    #: 本节点**实际派了活没有**（`children_summary` 非空，或调过 run_subagents 且成功）。
+    #: 只有它为真而 children 为空，才是"假成功"（`runtime._to_packet` 的防伪造校验）。
+    delegated: bool = False
+    #: 子节点摘要（`ReportPacket.children` 的同一结构，不递归）
+    children_summary: List[Dict[str, Any]] = field(default_factory=list)
+    #: 协调者自己补做了失败的子任务（docs/29 §8.1，K4）
+    self_patched: bool = False
 
     def __post_init__(self):
         if not self.id:
@@ -130,9 +355,17 @@ class SubAgentTask:
             "tool_calls": list(self.tool_calls),
             "progress": self.progress,
             "rounds": self.rounds,
+            "steps": self.steps,
+            "stop_reason": self.stop_reason,
+            "checks": [dict(c) for c in self.checks],
             "duration_ms": round(self.duration_ms, 1),
             "context_chars": self.context_chars,
             "context_dropped": self.context_dropped,
+            "attempt": self.attempt,
+            "parent_id": self.parent_id,
+            "child_ids": list(self.child_ids),
+            "can_delegate": self.can_delegate,
+            "delegated": self.delegated,
         }
 
 
@@ -145,6 +378,11 @@ class SubAgentReport:
     @property
     def done(self) -> int:
         return sum(1 for t in self.tasks if t.status == STATUS_DONE)
+
+    @property
+    def partial(self) -> int:
+        """部分完成 —— 可用（解锁下游），但不算成功（docs/25 决策 #3）。"""
+        return sum(1 for t in self.tasks if t.status == STATUS_PARTIAL)
 
     @property
     def failed(self) -> int:
@@ -160,9 +398,10 @@ class SubAgentReport:
 
     def summary_line(self) -> str:
         """一行统计 —— **失败必须出现在这一行里**,不许被吞掉。"""
+        partial = f"，部分完成 {self.partial}" if self.partial else ""
         return (
             f"共 {len(self.tasks)} 个子任务："
-            f"成功 {self.done}，失败 {self.failed}，超时 {self.timeout}"
+            f"成功 {self.done}，失败 {self.failed}，超时 {self.timeout}{partial}"
         )
 
     def as_text(self) -> str:
@@ -212,17 +451,27 @@ class SubAgentPool:
         max_concurrent: int = DEFAULT_MAX_CONCURRENT,
         max_depth: int = DEFAULT_MAX_DEPTH,
         timeout_s: float = DEFAULT_TIMEOUT_S,
-        max_rounds: int = DEFAULT_SUBAGENT_ROUNDS,
+        max_steps: Optional[int] = None,
+        max_cycles_fuse: int = DEFAULT_SUBAGENT_CYCLES_FUSE,
+        max_rounds: Optional[int] = None,
     ):
         self.max_concurrent = max(1, int(max_concurrent))
         self.max_depth = max(0, int(max_depth))
         self.timeout_s = float(timeout_s)
-        self.max_rounds = max(1, int(max_rounds))
+        # 旧名兼容：max_rounds 当步数用（docs/28 §2 命名迁移）
+        steps = max_steps if max_steps is not None else max_rounds
+        self.max_steps = max(1, int(steps or DEFAULT_SUBAGENT_STEPS))
+        self.max_cycles_fuse = max(1, int(max_cycles_fuse))
         self.logger = get_logger()
         #: id -> 任务(运行中也能查状态)
         self._tasks: Dict[str, SubAgentTask] = {}
         #: 角色表（懒加载）
         self._roles = None
+
+    @property
+    def max_rounds(self) -> int:
+        """已废弃的旧名，只读（等价于 max_steps）。"""
+        return self.max_steps
 
     # ===== 状态查询 =====
 
@@ -271,6 +520,117 @@ class SubAgentPool:
             return list(get_tool_hub().names() or [])
         except Exception:
             return []
+
+    def _tree_can_grow(self, task: SubAgentTask) -> bool:
+        """委派树还装得下吗（docs/29 §5.3）。
+
+        没建 `TreeState`（老调用方 / 单测直接调 `_execute`）时**放行** ——
+        否则所有旧路径都会因为"闸门缺失"而派不出活，把可选能力变成必需依赖。
+        """
+        state = current_tree()
+        if state is None:
+            return True
+        if state.can_grow():
+            return True
+        self.logger.warning(
+            "SubAgent",
+            f"委派树已满（{state.size()}/{state.max_nodes} 个节点），{task.name} 不再允许派生",
+        )
+        return False
+
+    def _spawn_allowed(self, task: SubAgentTask, role) -> bool:
+        """委派的**物理约束**（不含判据）：能力 → 深度 → 树容量（docs/29 §3.4）。
+
+        单独一个方法是为了能直接测：worker 在任何深度都该是 False，
+        coordinator 只在"能力有 + 没到顶 + 树没满"时才是 True。
+        """
+        return bool(
+            _delegate_enabled()
+            and getattr(role, "can_delegate", False)
+            and task.depth < self.max_depth
+            and self._tree_can_grow(task)
+        )
+
+    def _register_tree_node(self, node_id: str) -> bool:
+        """把一个节点登记进树（占一个名额）。没有树状态时不计数，返回 True。"""
+        state = current_tree()
+        if state is None:
+            return True
+        return state.register(node_id)
+
+    def _delegation_policy(self):
+        """判据参数（懒加载一次，整池共用）。"""
+        if getattr(self, "_policy_cache", None) is None:
+            from core.delegation import DelegationPolicy
+
+            self._policy_cache = DelegationPolicy.from_config()
+        return self._policy_cache
+
+    def _min_child_steps(self) -> int:
+        """单个子任务最少要多少步才值得派（来自判据参数）。"""
+        return max(1, int(getattr(self._delegation_policy(), "min_child_steps", 15) or 15))
+
+    def _fanout_limit(self) -> int:
+        """本层最多能派几个孩子（docs/29 §5.2）。0 = 不限。
+
+        两道限制取小：`delegation_max_fanout`（全局）与当前岗位的 `max_children`
+        （岗位越窄越少）。**只有子智能体派活时才认岗**：main 没有岗位，
+        它的规划产物由树节点数（`subagent_max_tree_nodes`）与总预算兜住，
+        不在这里卡 —— 否则主链一次派 6 个并列检索会被无条件打回。
+        """
+        try:
+            from infra.config import config as cfg
+
+            limit = int(getattr(cfg, "delegation_max_fanout", 4) or 0)
+        except (ImportError, AttributeError, TypeError, ValueError):
+            limit = 4
+        role_id = current_role()
+        if not role_id:
+            return 0
+        role = self._resolve_role(role_id)
+        cap = int(getattr(role, "max_children", 0) or 0)
+        if cap > 0:
+            limit = min(limit, cap) if limit > 0 else cap
+        return max(0, limit)
+
+    def _assess_delegation(self, task: SubAgentTask, role, ledger: StepLedger):
+        """判据接入点（docs/29 §4.5）。
+
+        **失败一律按"不拆"处理**：判据挂了只该让任务自己干，
+        不该让整个子任务失败（`docs/29` §10 最后一行）。
+        """
+        from core.delegation import DelegationDecision, assess
+
+        try:
+            state = current_tree()
+            return assess(
+                goal=task.goal,
+                role=role,
+                depth=task.depth,
+                max_depth=self.max_depth,
+                remaining_steps=max(0, int(ledger.max_steps) - int(ledger.steps_used)),
+                tree_nodes=state.size() if state is not None else 0,
+                policy=self._delegation_policy(),
+                facts=dict(getattr(task, "_facts", None) or {}),
+            )
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            downgrade(exc, where="core/subagents.py::assess")
+            return DelegationDecision(False, "none", 0, f"判据异常，按不拆处理: {exc}")
+
+    async def _emit_delegation(self, on_event, task: SubAgentTask, decision) -> None:
+        """把判据结论推给前端 —— **否决也发**，否则查不出"为什么没拆"。"""
+        if not on_event:
+            return
+        try:
+            await on_event(EV_DELEGATION_DECIDED, {
+                "node_id": task.node_id or task.id,
+                "depth": task.depth,
+                "parent_id": task.parent_id,
+                "role": task.role,
+                **decision.to_dict(),
+            })
+        except _EMIT_ERRORS as exc:
+            downgrade(exc, where="core/subagents.py::delegation_event")
 
     def _allowed_tools(self, role, blocked_tools: set) -> List[str]:
         """这个角色能用哪些工具（= 白名单 ∩ 已注册 − 被禁的）。
@@ -361,6 +721,8 @@ class SubAgentPool:
         allowed_tools: List[str],
         allowed_skills: Optional[List[str]],
         profile_block: str,
+        blackboard: Any = None,
+        inputs: Optional[List[str]] = None,
     ):
         """装配这个子智能体的上下文包。"""
         from core.agentkit.sources import ContextBuilder
@@ -374,6 +736,8 @@ class SubAgentPool:
             allowed_skills=allowed_skills,
             profile_block=profile_block,
             context=get_current_context(),
+            blackboard=blackboard,
+            inputs=inputs,
         )
 
     # ===== 调度 =====
@@ -410,26 +774,324 @@ class SubAgentPool:
         if not specs:
             return SubAgentReport()
 
+        # 单层扇出闸门（docs/29 §5.2）：**整批拒绝，不截断**。
+        # 截断会静默丢掉任务，而父节点仍以为"我派了 8 个"—— 那是最难查的假成功。
+        limit = self._fanout_limit()
+        if limit > 0 and len(specs) > limit:
+            report = SubAgentReport()
+            for spec in specs:
+                t = SubAgentTask(
+                    goal=str(spec.get("goal") or ""),
+                    name=str(spec.get("name") or ""),
+                    depth=depth,
+                    role=str(spec.get("role") or ""),
+                )
+                t.status = STATUS_FAILED
+                t.error = (
+                    f"扇出超限（{len(specs)} > {limit}），一个都没派。"
+                    f"请合并成不超过 {limit} 个任务，或分批派。"
+                )
+                self._tasks[t.id] = t
+                report.tasks.append(t)
+            self.logger.warning("SubAgent", f"扇出超限：{len(specs)} > {limit}，整批拒绝")
+            return report
+
         sem = asyncio.Semaphore(self.max_concurrent)
         tasks: List[SubAgentTask] = []
-        for spec in specs:
+        parent = _current_parent_id()
+        parent_bn = current_budget_node()
+        for i, spec in enumerate(specs):
             t = SubAgentTask(
                 goal=str(spec.get("goal") or "").strip(),
                 name=str(spec.get("name") or "").strip(),
                 depth=depth,
                 role=str(spec.get("role") or "").strip(),
+                parent_id=str(spec.get("parent_id") or parent or ""),
             )
+            if not self._register_tree_node(t.id):
+                t.status = STATUS_FAILED
+                t.error = "委派树已满（节点数超过上限），未执行"
+            elif parent_bn is not None:
+                # 均分剩余额度；不够铺开就如实拒绝（docs/29 §6.3 R4）
+                share = 1.0 / max(1, len(specs) - i)
+                granted = parent_bn.reserve(
+                    t.id, self.max_steps, share,
+                    min_child_steps=self._min_child_steps(),
+                )
+                if granted <= 0:
+                    t.status = STATUS_FAILED
+                    t.error = f"子树额度不足（每块至少 {self._min_child_steps()} 步）"
+                else:
+                    t._budget_node = parent_bn.open_child(t.id, granted)
             self._tasks[t.id] = t
             tasks.append(t)
 
         async def _worker(task: SubAgentTask):
+            if task.status == STATUS_FAILED:
+                return      # 树满了 / 没额度，不占并发、不发事件（已如实标失败）
             async with sem:
                 await self._run_one(task, on_event=on_event)
 
         await asyncio.gather(*(_worker(t) for t in tasks), return_exceptions=True)
+
+        # 结算：把锁变成实付，余额还给父（docs/29 §6.3 R5）
+        for task in tasks:
+            node = getattr(task, "_budget_node", None)
+            if node is not None:
+                node.close()
         return SubAgentReport(tasks=tasks)
 
-    async def _run_one(self, task: SubAgentTask, *, on_event=None) -> None:
+    async def run_plan(
+        self,
+        plan,
+        *,
+        session: CollaborationSession,
+        depth: int = 0,
+        on_event: Optional[Callable] = None,
+        resume: bool = False,
+    ) -> SubAgentReport:
+        """按依赖拓扑调度一批子任务（docs/25 §5.2，返工见 docs/27 §6.1）。
+
+        复用 `LearningAgent.execute_dag` 已验证的 pending/running/results 循环，
+        **不另写拓扑算法**。依赖满足才启动；上游失败 → 下游标 blocked；
+        `_usable()` 允许 ok/partial，只挡 failed/timeout/blocked/cancelled。
+
+        返工（docs/27 §6.1）只改两处：
+
+        - **完成时**：节点不可用且 `session.can_rework()` 为真 → 重新排队，
+          **不写 `reports`**（下游因此不会启动）；
+        - **启动时**：`session.prepare_attempt()` 决定这次是首次还是返工
+          （返工 = 新 `attempt_id` + 带"上次为什么没过"的简报）。
+
+        两个判断故意分开放：完成时只知道"该不该重做"，启动时才知道"上次是哪一次"。
+        """
+        # 状态常量从 runtime 取（subagents 只 import runtime 一个 agentkit 模块）
+        from core.agentkit.runtime import (
+            STATUS_BLOCKED, STATUS_CANCELLED, STATUS_FAILED, STATUS_TIMEOUT,
+        )
+
+        briefs = list(getattr(plan, "tasks", []) or [])
+        if not briefs:
+            return SubAgentReport()
+
+        # 这一批节点共同的父（= 现在执行的是谁）；main 派出的父就是 main
+        plan_parent_id = _current_parent_id()
+
+        if depth > self.max_depth:
+            report = SubAgentReport()
+            for brief in briefs:
+                t = SubAgentTask(goal=getattr(brief, "goal", ""), depth=depth)
+                t.status = STATUS_FAILED
+                t.error = f"已达到子智能体深度上限（max_depth={self.max_depth}）"
+                report.tasks.append(t)
+            return report
+
+        def _usable(packet) -> bool:
+            """partial 允许解锁下游（决策 #3）。"""
+            status = str(getattr(packet, "status", "") or "")
+            if status in (STATUS_FAILED, STATUS_TIMEOUT, STATUS_BLOCKED, STATUS_CANCELLED):
+                return False
+            # ok / partial 都算可用；None（无报告）不可用
+            return status in ("ok", "partial")
+
+        def _accepted(packet) -> bool:
+            """**验收通过**了吗（和"下游能不能用"不是一回事，docs/27 §6.1）。
+
+            `status=ok` 但自检没过（例如没有任何结论）也在这里判为不通过 ——
+            否则"假成功"会被当成做完了（docs/17 P1-6 的教训）。
+            """
+            status = str(getattr(packet, "status", "") or "")
+            if status == "partial":
+                return True     # 部分成功已解锁下游（决策 #3），不再返工
+            return bool(getattr(packet, "ok", False))
+
+        briefs_by_id: Dict[str, Any] = {str(b.task_id): b for b in briefs}
+        reports: Dict[str, Any] = {}
+        if resume:
+            # 续跑：已通过验收的、以及返工额度已用完的节点直接终结，不重跑；
+            # 其余（failed/timeout 且还能返工）留在 pending，由 prepare_attempt 接上。
+            for node_id, packet in list(session._reports.items()):
+                if node_id not in briefs_by_id:
+                    continue
+                if _accepted(packet) or not session.can_rework(node_id, packet):
+                    reports[node_id] = packet
+
+        pending: Dict[str, Any] = {
+            tid: b for tid, b in briefs_by_id.items() if tid not in reports
+        }
+        # running: attempt_id → (node_id, task, future)
+        running: Dict[str, Any] = {}
+        sem = asyncio.Semaphore(self.max_concurrent)
+        tasks: List[SubAgentTask] = []
+
+        async def _limited(coro):
+            async with sem:
+                return await coro
+
+        while pending or running:
+            for task_id, brief in list(pending.items()):
+                deps = list(getattr(brief, "depends_on", []) or [])
+                if not all(d in reports for d in deps):
+                    continue  # 上游未完成（含"正在返工"）→ 不启动
+                blocked = [d for d in deps if not _usable(reports[d])]
+                if blocked:
+                    t = SubAgentTask(goal=str(getattr(brief, "goal", "") or ""), depth=depth)
+                    t.status = STATUS_BLOCKED
+                    t.error = f"上游任务失败或不可用: {', '.join(blocked)}"
+                    self._tasks[t.id] = t
+                    tasks.append(t)
+                    packet = self._blocked_packet(task_id, t)
+                    reports[task_id] = packet
+                    session._reports[task_id] = packet
+                    del pending[task_id]
+                    continue
+
+                del pending[task_id]
+
+                # --- 子树额度（docs/29 §6.3）---
+                # 按"还剩几个待启动节点"均分，先跑完的把余额还给后面的（R5）。
+                # 额度不足时**如实拒绝**，不静默降级成"自己干"（R4）。
+                budget_node = None
+                parent_bn = current_budget_node()
+                if parent_bn is not None:
+                    budget_node = parent_bn.children.get(task_id)
+                    if budget_node is None:
+                        share = 1.0 / max(1, len(pending) + 1)
+                        granted = parent_bn.reserve(
+                            task_id, self.max_steps, share,
+                            min_child_steps=self._min_child_steps(),
+                        )
+                        if granted <= 0:
+                            t = SubAgentTask(
+                                goal=str(getattr(brief, "goal", "") or ""),
+                                name=task_id, depth=depth, parent_id=plan_parent_id,
+                            )
+                            t.status = STATUS_FAILED
+                            t.error = (
+                                f"子树额度不足（每块至少 {self._min_child_steps()} 步，"
+                                f"父节点只剩 {parent_bn.remaining()} 步）"
+                            )
+                            self._tasks[t.id] = t
+                            tasks.append(t)
+                            self.logger.warning("SubAgent", t.error)
+                            reports[task_id] = session.on_task_done(
+                                task_id, {"error": t.error}, status=STATUS_FAILED,
+                                attempt=session.current_attempt(task_id),
+                                attempt_id=session.attempt_id_for(task_id),
+                            )
+                            continue
+                        budget_node = parent_bn.open_child(task_id, granted)
+
+                # 首次 or 返工？—— 由 session 决定身份与简报（策略在 runtime）
+                prepared = session.prepare_attempt(brief)
+                if prepared is None:
+                    # 走到这说明"该重做但额度刚好用完了"（并发下配额被别人吃掉）：
+                    # 保留上一份报告当终结，不重跑、不改身份（I17）
+                    prev = session.last_report(task_id)
+                    if prev is not None:
+                        reports[task_id] = prev
+                    continue
+                exec_brief, attempt, attempt_id = prepared
+
+                task = SubAgentTask(
+                    goal=str(getattr(exec_brief, "goal", "") or ""),
+                    name=str(getattr(exec_brief, "task_id", "") or ""),
+                    id=attempt_id,
+                    depth=depth,
+                    role=str(getattr(exec_brief, "role_id", "") or ""),
+                    parent_id=plan_parent_id,
+                )
+                # 把简报挂到 task 上：_execute 用它读 inputs / 验收标准
+                task._brief = exec_brief
+                task._budget_node = budget_node
+                task.attempt = attempt
+                task.node_id = task_id
+                # 返工不占新名额（attempt_id 变了，图节点还是同一个）
+                if not self._register_tree_node(task_id):
+                    task.status = STATUS_FAILED
+                    task.error = "委派树已满（节点数超过上限），未执行"
+                    # 上面已经为它批过额度：不释放就会锁到整个 plan 跑完，
+                    # 把后面节点的钱白占着（收尾兜底会关，但那是几十分钟之后）
+                    if budget_node is not None:
+                        budget_node.close()
+                    packet = session.on_task_done(
+                        task_id, {"error": task.error}, status=STATUS_FAILED,
+                        attempt=attempt, attempt_id=attempt_id,
+                    )
+                    reports[task_id] = packet
+                    self._tasks[task.id] = task
+                    tasks.append(task)
+                    continue
+                self._tasks[task.id] = task
+                tasks.append(task)
+                coro = _limited(self._run_one(task, on_event=on_event, session=session))
+                running[attempt_id] = (task_id, task, asyncio.create_task(coro))
+
+            if running:
+                done, _ = await asyncio.wait(
+                    [item[2] for item in running.values()],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for fut in done:
+                    for attempt_id, (node_id, task_obj, task_fut) in list(running.items()):
+                        if task_fut is not fut:
+                            continue
+                        try:
+                            payload = fut.result()
+                        except Exception as exc:
+                            payload = {"status": STATUS_FAILED, "error": str(exc)}
+                        status = str((payload or {}).get("status") or STATUS_FAILED)
+                        attempt = max(1, int(getattr(task_obj, "attempt", 1) or 1))
+                        # 子树收尾：锁变实付、余额解冻（docs/29 §6.3 R5）。
+                        # 放在回灌之前 —— 父节点的账在结果落地前就该是对的。
+                        budget_child = getattr(task_obj, "_budget_node", None)
+                        if budget_child is not None:
+                            budget_child.close()
+                        # 上一身份：首次是节点 id 本身，之后是 node@r{N-1}
+                        prev_id = (
+                            node_id if attempt <= 2 else f"{node_id}@r{attempt - 1}"
+                        )
+                        packet = session.on_task_done(
+                            node_id, payload or {},
+                            status=status,
+                            attempt=attempt,
+                            attempt_id=attempt_id,
+                            rework_of="" if attempt <= 1 else prev_id,
+                        )
+                        del running[attempt_id]
+
+                        if not _accepted(packet) and session.can_rework(node_id, packet):
+                            # 返工：重新排队，不写 reports → 下游继续等（§6.1）
+                            pending[node_id] = briefs_by_id[node_id]
+                        else:
+                            reports[node_id] = packet
+                        break
+            elif pending:
+                break  # 剩余都被上游失败卡住，已标 blocked
+
+        # 兜底：异常/提前退出时可能还有未结算的孩子，统一收尾（close 幂等）
+        parent_bn_final = current_budget_node()
+        if parent_bn_final is not None:
+            for tid in list(briefs_by_id):
+                child = parent_bn_final.children.get(tid)
+                if child is not None:
+                    child.close()
+
+        return SubAgentReport(tasks=tasks)
+
+    def _blocked_packet(self, task_id: str, task: SubAgentTask):
+        """上游失败时下游的报告包（如实标 blocked）。"""
+        from core.agentkit.runtime import STATUS_BLOCKED, ReportPacket
+
+        return ReportPacket(
+            task_id=task_id,
+            status=STATUS_BLOCKED,
+            summary=task.error or "上游失败，未执行",
+            findings=[],
+            open_questions=[task.error] if task.error else [],
+        )
+
+    async def _run_one(self, task: SubAgentTask, *, on_event=None, session: Optional[CollaborationSession] = None) -> None:
         """跑单个子智能体（带超时保护）。"""
         task.status = STATUS_RUNNING
         task.started_at = time.time()
@@ -446,11 +1108,30 @@ class SubAgentPool:
         except Exception:
             _exec_tokens = ()
 
+        # 本节点在自己的执行上下文里，深度 = 自己的层 + 1（docs/29 §5.1）。
+        # 孩子在调 run_subagents 时算出来的就是"自己的下一层"，语义与 main 一致。
+        depth_token = push_depth(task.depth + 1)
+        # 岗位也要进上下文：子智能体派活时，`build_plan` 靠它做 child_roles 越权校验。
+        # 不进上下文的话那道校验永远拿不到 parent_role，等于死代码。
+        role_token = push_role(self._resolve_role(task.role).role_id)
+
+        # 预算树：本节点如果被分配了额度，它的每步都要记到树上
+        budget_node_obj = getattr(task, "_budget_node", None)
+        budget_token = push_budget_node(budget_node_obj) if budget_node_obj is not None else None
+
         try:
-            await asyncio.wait_for(
-                self._execute(task, on_event=on_event),
-                timeout=self.timeout_s,
-            )
+            # 兼容承诺：旧调用方 monkeypatch 的 _execute 只接 (task, on_event)，
+            # session=None 时不传这个 kwarg，保持原签名与行为（docs/25 §4.2）
+            if session is None:
+                await asyncio.wait_for(
+                    self._execute(task, on_event=on_event),
+                    timeout=self.timeout_s,
+                )
+            else:
+                await asyncio.wait_for(
+                    self._execute(task, on_event=on_event, session=session),
+                    timeout=self.timeout_s,
+                )
         except asyncio.TimeoutError:
             task.status = STATUS_TIMEOUT
             task.error = f"超过 {self.timeout_s:.0f}s 未完成"
@@ -471,10 +1152,36 @@ class SubAgentPool:
                 reset_exec_context(_exec_tokens)
             except Exception as exc:
                 downgrade(exc, where='core/subagents.py')
+            try:
+                _current_depth.reset(depth_token)
+            except (ValueError, RuntimeError) as exc:  # token 已用过/跨上下文，忽略
+                downgrade(exc, where='core/subagents.py::depth')
+            reset_role(role_token)
+            if budget_token is not None:
+                reset_budget_node(budget_token)
             task.finished_at = time.time()
             await self._emit(on_event, EV_SUBAGENT_DONE, task)
 
-    async def _execute(self, task: SubAgentTask, *, on_event=None) -> None:
+        # 返回给协作层的 payload（run_many 的调用方忽略返回值，run_plan 用它回灌）
+        return {
+            "status": task.status,
+            "result": task.result,
+            "error": task.error,
+            "findings": [task.result] if task.result else [],
+            "tool_calls": list(task.tool_calls),
+            "values": {},
+            # 收敛信息回传给协作层：黑板键之外还能解释"为什么停"
+            "stop_reason": task.stop_reason,
+            "steps": task.steps,
+            "cycles": task.rounds,
+            "checks": [dict(c) for c in task.checks],
+            # 子树信息（docs/29 §7.1）：父节点据此判断"这结论是汇总来的还是自己编的"
+            "delegated": bool(task.delegated),
+            "children": list(getattr(task, "children_summary", []) or []),
+            "self_patched": bool(getattr(task, "self_patched", False)),
+        }
+
+    async def _execute(self, task: SubAgentTask, *, on_event=None, session: Optional[CollaborationSession] = None) -> None:
         """子智能体主循环：规划 → 执行工具 → 多轮，直到完成或用尽轮次。"""
         from agents.learning import LearningAgent
         from agents.manager import ManagerAgent
@@ -482,13 +1189,48 @@ class SubAgentPool:
         manager = ManagerAgent()
         learning = LearningAgent()
 
-        # 子智能体**不能**再派子智能体（深度已到上限时要把它从工具表里摘掉）
-        blocked_tools = {"run_subagents", "subagent_status"} if task.depth >= self.max_depth else set()
-
         # --- 岗位（角色）---
         # 角色决定它能用哪些工具、拿多少预算；未知角色退回"通才"。
         role = self._resolve_role(task.role)
         task.role = role.role_id
+
+        # --- 预算账本（提前建：判据要知道"还剩多少步"）---
+        # **角色说了算**（docs/28 D2）：旧代码取 min(池子上限, 角色预算)，
+        # 把 implementer 的 60 步压成 2，岗位预算整体失效。
+        # 现在池子只做"上限熔断"，不压角色。
+        ledger = StepLedger.from_budget(role.budget)
+        if self.max_steps and ledger.max_steps > self.max_steps:
+            ledger.max_steps = self.max_steps
+        # 树额度是**额外的上界**（docs/29 §6.4）：两者取小，
+        # 并且每记一步都往树上记，父节点才知道这条链路一共花了多少。
+        tree_node = current_budget_node()
+        if tree_node is not None:
+            room = tree_node.remaining()
+            if room <= 0:
+                # 树已经把这个节点划到了 0 步：**必须拒绝启动**，不能按角色预算照跑。
+                # 否则"额度 0 但烧满 60 步"，预算树等于形同虚设，父账被透支。
+                task.status = STATUS_FAILED
+                task.stop_reason = "budget_exhausted"
+                task.error = (
+                    f"子树额度已用尽（quota={tree_node.quota}，used={tree_node.used}），未启动"
+                )
+                task.progress = "未启动：额度不足"
+                self.logger.warning("SubAgent", f"{task.name} {task.error}")
+                return
+            if ledger.max_steps > 0:
+                ledger.max_steps = min(ledger.max_steps, max(1, room))
+            ledger.on_step = tree_node.consume
+
+        # --- 该不该拆（docs/29 §4）---
+        decision = self._assess_delegation(task, role, ledger)
+        can_spawn = self._spawn_allowed(task, role) and decision.delegate
+        blocked_tools = set() if can_spawn else {"run_subagents", "subagent_status"}
+        # 「有权限」和「真派了」是两件事（docs/29 §7.2）：
+        # 这里只记权限；`delegated` 只在真的有 children 时置真 ——
+        # 否则一个有权但没拆的协调者会被防伪造校验判成"假成功"。
+        task.can_delegate = can_spawn
+        await self._emit_delegation(on_event, task, decision)
+
         allowed_tools = self._allowed_tools(role, blocked_tools)
         allowed_skills = list(role.skills) or None
 
@@ -505,16 +1247,23 @@ class SubAgentPool:
             )
 
         findings: List[str] = []
-        last_action_sig = ""
         goal_text = task.goal
-        # 轮次上限取「池子上限」与「角色预算」的较小值 —— 角色是岗位，
-        # 岗位的预算就是它能做的最大尝试次数。
-        max_rounds = max(1, min(self.max_rounds, role.budget.max_rounds))
+        brief = getattr(task, "_brief", None)
+        checks = list(getattr(brief, "checks", None) or [])
 
-        for round_no in range(1, max_rounds + 1):
-            task.rounds = round_no
-            task.progress = f"第 {round_no} 轮规划"
+        policy = AttemptPolicy.from_config()
+        if self.max_cycles_fuse:
+            policy.max_cycles_fuse = min(policy.max_cycles_fuse, self.max_cycles_fuse)
+
+        # L3 策略自评要额外一次 LLM 调用；默认关（成本/稳定性），
+        # 关掉时退化成确定性规则：动作签名重复 → 判 stuck。
+        judge = make_llm_judge(manager.think_json) if _llm_judge_enabled() else None
+
+        async def _plan(cycle_no: int, _prev):
+            """一个 cycle 的规划：装配上下文 + 把已有发现回灌。"""
+            task.progress = f"第 {cycle_no} 轮规划"
             await self._emit(on_event, EV_SUBAGENT_PROGRESS, task)
+            ledger.record_llm("planner")
 
             # 把已有发现拼进目标，让模型知道已经查到什么
             enriched = goal_text
@@ -531,13 +1280,9 @@ class SubAgentPool:
                 profile_block = ""
 
             # --- 上下文装配（docs/18 §4.3）---
-            #
-            # 改造前：把**主对话全量快照**丢给子智能体（`get_current_context()`）。
-            # 改造后：按角色与任务**装配**一块上下文（带来源、理由、预算、裁剪记录），
-            #         并把工具表裁到角色白名单。
-            #
-            # 失败不致命 —— 装配器出问题就退回"无上下文块"，让子智能体
-            # 至少还能拿到自己的目标。
+            # 按角色与任务**装配**一块上下文（带来源、理由、预算、裁剪记录），
+            # 并把工具表裁到角色白名单。失败不致命 —— 退回"无上下文块"，
+            # 让子智能体至少还能拿到自己的目标。
             context_blocks: Optional[List[Dict[str, Any]]] = None
             try:
                 bundle = self._build_context(
@@ -547,6 +1292,8 @@ class SubAgentPool:
                     allowed_tools=allowed_tools,
                     allowed_skills=allowed_skills,
                     profile_block=profile_block,
+                    blackboard=session.blackboard if session else None,
+                    inputs=list(getattr(brief, "inputs", None) or []) if brief else None,
                 )
                 context_blocks = [b.to_dict() for b in bundle.blocks]
                 task.context_chars = bundle.total_chars
@@ -556,40 +1303,24 @@ class SubAgentPool:
                     "SubAgent", f"{task.name} 上下文装配失败（继续执行）: {exc}"
                 )
 
-            try:
-                plan = await manager.plan(
-                    enriched,
-                    get_current_context(),
-                    profile_block=profile_block,
-                    allowed_tools=allowed_tools,
-                    allowed_skills=allowed_skills,
-                    context_blocks=context_blocks,
-                )
-            except Exception as exc:
-                task.error = f"规划失败: {exc}"
-                task.status = STATUS_FAILED
-                return
+            return await manager.plan(
+                enriched,
+                get_current_context(),
+                profile_block=profile_block,
+                allowed_tools=allowed_tools,
+                allowed_skills=allowed_skills,
+                context_blocks=context_blocks,
+            )
 
+        async def _run(plan) -> Dict[str, Any]:
+            """一个 cycle 的执行：过滤越权工具 → 转 ToolTask → 跑 DAG。"""
             tasks = list(getattr(plan, "tool_tasks", []) or [])
             # 过滤越权/递归工具
             tasks = [t for t in tasks if (t or {}).get("type") not in blocked_tools]
-
             if not tasks:
-                # 没有要调的工具 —— 说明它认为可以直接得出结论
-                task.status = STATUS_DONE
-                task.result = self._compose(findings) or (plan.intent_detail if hasattr(plan, "intent_detail") else "") or "（子任务未产生可用结论）"
-                return
+                return {}
 
-            # **无进展检测**：动作签名和上一轮完全相同 → 立刻停，别原地打转
-            sig = self._action_signature(tasks)
-            if sig == last_action_sig:
-                task.status = STATUS_FAILED
-                task.error = "连续两轮动作完全相同（原地打转），已停止"
-                task.result = self._compose(findings)
-                return
-            last_action_sig = sig
-
-            task.progress = f"第 {round_no} 轮执行 {len(tasks)} 个工具"
+            task.progress = f"第 {task.rounds or 1} 轮执行 {len(tasks)} 个工具"
             await self._emit(on_event, EV_SUBAGENT_PROGRESS, task)
 
             # **必须转成 ToolTask**：`plan.tool_tasks` 是 dict，
@@ -611,16 +1342,9 @@ class SubAgentPool:
                     fallback_to=t.get("fallback_to"),
                 ))
             if not planned:
-                task.status = STATUS_DONE
-                task.result = self._compose(findings)
-                return
+                return {}
 
-            try:
-                results = await learning.execute_dag(planned)
-            except Exception as exc:
-                task.error = f"工具执行失败: {exc}"
-                task.status = STATUS_FAILED
-                return
+            results = await learning.execute_dag(planned)
 
             for tid, res in (results or {}).items():
                 ttype = next(
@@ -628,20 +1352,83 @@ class SubAgentPool:
                 )
                 if ttype and ttype not in task.tool_calls:
                     task.tool_calls.append(ttype)
-                if getattr(res, "success", False):
+                ok = bool(getattr(res, "success", False))
+                ledger.record_tool(
+                    str(ttype or tid), ok=ok,
+                    detail="" if ok else str(getattr(res, "error", ""))[:120],
+                )
+                # 子树的账（docs/29 §7.1）：派过谁、谁失败，必须落在父节点上，
+                # 否则 `_to_packet` 无从判断"这结论是汇总来的还是编的"。
+                # **不看 ok**：全部子任务都失败时 ok=False，但"派过、且都挂了"
+                # 恰恰是父节点最需要看见的信息 —— 丢掉它等于把失败洗成"没派"。
+                data = getattr(res, "data", None)
+                if isinstance(data, dict):
+                    kids = data.get("children")
+                    if isinstance(kids, list):
+                        for kid in kids:
+                            if isinstance(kid, dict) and kid not in task.children_summary:
+                                task.children_summary.append(kid)
+                                task.delegated = True
+                    if data.get("self_patched"):
+                        task.self_patched = True
+                    # 调过派活工具**且真的执行了**（有 data）= 它声称派了活。
+                    # children 若仍为空，交给 `_to_packet` 判"假成功"。
+                    if str(ttype or "") == "run_subagents":
+                        task.delegated = True
+                if ok:
                     findings.append(self._summarize_result(ttype, res))
+            return results or {}
 
-            # 有成功结果就先当作可以收尾；再跑一轮只有在还有没做完的事时才值
-            if findings:
-                task.status = STATUS_DONE
-                task.result = self._compose(findings)
-                return
+        patch_tried = {"done": False}
 
-        # 轮次用尽
-        task.status = STATUS_DONE if findings else STATUS_FAILED
-        task.result = self._compose(findings)
-        if not findings and not task.error:
-            task.error = f"{max_rounds} 轮内没拿到任何有效结果"
+        def _fallback(_results, plan) -> bool:
+            """没有断言时的旧语义（保持兼容，也让 legacy 开关可回退）。
+
+            规划层认为"不需要工具" = 它要直接给结论，算完成 ——
+            这是旧代码 `if not tasks: DONE` 的等价物。
+            有断言时这条不参与（L1 说了算）。
+
+            多一条（docs/29 §8.1 走向 b / K4）：有子任务失败、自己还剩步数，
+            先别交差 —— 给它**一次**补做的机会；补不动了再如实上报。
+            """
+            if not getattr(plan, "tool_tasks", None):
+                return True
+            if not findings:
+                return False
+            if (
+                not patch_tried["done"]
+                and _failed_children(task)
+                and ledger.steps_remaining() > self._min_child_steps()
+            ):
+                patch_tried["done"] = True
+                task.self_patched = True
+                task.progress = "有子任务没成，尝试自己补做"
+                return False
+            return True
+
+        outcome = await run_attempt(
+            goal=goal_text,
+            plan_fn=_plan,
+            execute_fn=_run,
+            checks=checks,
+            ledger=ledger,
+            policy=policy,
+            judge=judge,
+            fallback_accepted=_fallback,
+        )
+
+        task.steps = ledger.steps_used
+        task.rounds = outcome.cycles
+        task.stop_reason = outcome.stop_reason
+        task.checks = [c.to_dict() for c in outcome.checks]
+        task.result = self._compose(findings) or _reason_line(outcome)
+        if outcome.status == "ok":
+            task.status = STATUS_DONE
+        elif outcome.status == "partial":
+            task.status = STATUS_PARTIAL
+        else:
+            task.status = STATUS_FAILED
+            task.error = _failure_note(outcome)
 
     # ===== 内部 =====
 
@@ -693,9 +1480,29 @@ _pool: Optional[SubAgentPool] = None
 
 
 def get_subagent_pool() -> SubAgentPool:
+    """全局池（主智能体用）。
+
+    参数**自己从配置读**，不依赖构造默认值：`tools/builtin.py` 注册工具时
+    也会刷一遍配置，但那是"注册顺序恰好对"才生效。池子自己读一次，
+    两道保险 —— 否则 `subagent_max_depth` 改了却不生效（这次差点踩到）。
+    """
     global _pool
     if _pool is None:
-        _pool = SubAgentPool()
+        kwargs: Dict[str, Any] = {}
+        try:
+            from infra.config import config
+
+            kwargs = {
+                "max_concurrent": int(config.subagent_max_concurrent),
+                "max_depth": int(config.subagent_max_depth),
+                "timeout_s": float(config.subagent_timeout_s),
+                "max_steps": int(config.subagent_max_steps),
+                "max_cycles_fuse": int(config.subagent_max_cycles_fuse),
+            }
+        except (ImportError, AttributeError, TypeError, ValueError):
+            # 干净环境（demo / 单测）：用模块默认值，行为可预期
+            kwargs = {}
+        _pool = SubAgentPool(**kwargs)
     return _pool
 
 

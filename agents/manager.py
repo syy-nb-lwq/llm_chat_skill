@@ -25,14 +25,16 @@ from agents.intents import (
 )
 from agents.manager_types import IntentType, PlanResult
 from agents.manager_shared import (
-    _current_planning_input,
-    _plan_allowed_tools,
-    _plan_allowed_skills,
-    _plan_context_blocks,
+    # 这些名字在本模块没有直接调用，但测试与下游用 `from agents.manager import X`
+    # 取它们（contextvar 需要在同一处 set/reset），删掉会静默断开外部引用。
+    _current_planning_input,  # noqa: F401 (对外 re-export)
+    _plan_allowed_tools,      # noqa: F401 (对外 re-export)
+    _plan_allowed_skills,     # noqa: F401 (对外 re-export)
+    _plan_context_blocks,     # noqa: F401 (对外 re-export)
     _semantic_memory_enabled,
     _l1_enabled,
     _l1_threshold,
-    decision_is_clarify,
+    decision_is_clarify,      # noqa: F401 (对外 re-export)
 )
 from agents.manager_planning import ManagerPlanningMixin
 from agents.manager_memory import ManagerMemoryMixin
@@ -46,6 +48,14 @@ from core.intent_detector import (
 )
 from skills.manager import get_skill_store
 from core.exception_policy import downgrade
+
+
+#: 这些目录名只是"装东西的格子"，不是工程本身。兜底取证时沿着它们往上爬，
+#: 否则「代码写完了吗」会被拿 `docs/` 的目录清单来回答。
+_GENERIC_SUBDIRS = frozenset({
+    "docs", "doc", "src", "tests", "test", "app", "lib", "core", "tools",
+    "utils", "dist", "build", "output", "outputs", "assets", "data", "scripts",
+})
 
 
 class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
@@ -121,6 +131,16 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         """
         self.logger.info("Manager", "开始意图识别和任务规划")
 
+        # 三层共用的规划参数 —— 拼一次，别在三个分支里各抄一遍
+        shared = {
+            "session_id": session_id,
+            "profile_block": profile_block,
+            "prior_findings": prior_findings,
+            "allowed_tools": allowed_tools,
+            "allowed_skills": allowed_skills,
+            "context_blocks": context_blocks,
+        }
+
         # ===== L0 结构守卫(0 次 LLM) =====
         decided = self._guard_plan(user_input, context)
         if decided is not None:
@@ -129,25 +149,193 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         # ===== L1 判别层(一次 LLM 调用,闭集分类) =====
         decision, decided = await self._l1_plan(user_input, context)
         if decided is not None:
-            return decided
+            # 即便 L1 高置信地判成 chitchat/qa，只要这句话是在**断言**某项工作的
+            # 状态，也要去核实一次 —— 否则一句"都做完了"就能让 agent 零证据附和。
+            return await self._ensure_verified(
+                decided, user_input, context, intent_hint=decision, **shared
+            )
 
         # ===== L2 规划层 =====
-        plan = await self._llm_plan(
+        plan = await self._llm_plan(user_input, context, intent_hint=decision, **shared)
+        if plan is not None:
+            return await self._ensure_verified(
+                plan, user_input, context, intent_hint=decision, **shared
+            )
+
+        # 规划也没产出 → 兜底
+        return self._fallback_plan(decision)
+
+    async def _ensure_verified(
+        self,
+        plan: PlanResult,
+        user_input: str,
+        context: Optional[Context],
+        *,
+        session_id: str = "",
+        intent_hint: Optional[IntentDecision] = None,
+        profile_block: str = "",
+        prior_findings: str = "",
+        allowed_tools: Optional[List[str]] = None,
+        allowed_skills: Optional[List[str]] = None,
+        context_blocks: Optional[List[Dict[str, Any]]] = None,
+    ) -> PlanResult:
+        """用户在做**状态断言**时，计划里必须有一步核实。
+
+        ## 为什么单列一层，而不是写进提示词
+
+        实机（2026-12-02 20:46）：用户说「所有的代码都完成了」，L1 判 chitchat
+        （0.70）→ 降级 L2 → L2 规划出 **0 个工具** → 直接回答「代码已全部完成」。
+        而同一会话一分钟前 agent 自己刚说「`core/`、`tools/` 仍是空的」。
+
+        提示词里加一句"要核实"不够：L2 完全可以在没有任何工具的情况下判 `goal_done`，
+        而这条路径**连提示词都没进**（0 工具时 answer 层拿不到任何证据）。
+        所以这里做两道：
+
+        1. 带着硬约束**再规划一次**（`VERIFY_CONSTRAINT_BLOCK`）；
+        2. 还是 0 工具 → 直接塞一个只读任务，保证至少有一次取证。
+
+        只读任务的名字从 `allowed_tools` 里挑（子智能体只能看到白名单），
+        挑不到就不塞 —— 硬塞一个没授权的工具会让整轮 exec 报"工具不存在"。
+        """
+        from agents.intents import VERIFY_CONSTRAINT_BLOCK, looks_like_state_claim
+
+        if not looks_like_state_claim(user_input):
+            return plan
+        if plan.tool_tasks:
+            return plan            # 已经有动作了，本身就会产生证据
+
+        self.logger.info("Manager", "用户在做状态断言，但计划里没有核实动作 → 追加核实")
+
+        replanned = await self._llm_plan(
             user_input,
             context,
             session_id=session_id,
-            intent_hint=decision,
+            intent_hint=intent_hint,
             profile_block=profile_block,
             prior_findings=prior_findings,
             allowed_tools=allowed_tools,
             allowed_skills=allowed_skills,
             context_blocks=context_blocks,
+            constraint_block=VERIFY_CONSTRAINT_BLOCK,
         )
-        if plan is not None:
-            return plan
+        if replanned is not None and replanned.tool_tasks:
+            return replanned
 
-        # 规划也没产出 → 兜底
-        return self._fallback_plan(decision)
+        task = self._fallback_verify_task(
+            prior_findings, allowed_tools, extra_text=self._recent_text(context)
+        )
+        if task is not None:
+            base = replanned or plan
+            base.tool_tasks = [task]
+            return base
+        return replanned or plan
+
+    @staticmethod
+    def _recent_text(context: Optional[Context], limit: int = 4) -> str:
+        """最近几条消息的纯文本 —— 兜底取证时用来找"这件事应该落在哪个目录"。
+
+        只看 `prior_findings` 不够：第一轮就断言"都做完了"时它是空的，
+        而上一轮回答里往往正好写着工程路径。
+        """
+        if context is None:
+            return ""
+        try:
+            msgs = [
+                (m.content or "").strip()
+                for m in context.messages
+                if (m.content or "").strip()
+            ]
+        except (AttributeError, TypeError):
+            return ""
+        return "\n".join(msgs[-limit:])[:4000]
+
+    @staticmethod
+    def _project_dir_of(path_text: str) -> str:
+        """从一个提到过的路径，推断"该看哪个目录"。
+
+        `…/agent_engineering/docs/PLAN.md` → `…/agent_engineering`：
+        先落到存在的父目录，再沿着通用子目录（docs/src/tests…）往上爬到工程根。
+        直接列 `docs/` 只能看到计划书，看不到"代码到底写没写" —— 而后者才是用户
+        断言的事。
+        """
+        import os
+
+        path_text = (path_text or "").strip()
+        if not path_text:
+            return ""
+
+        cur = path_text if os.path.isdir(path_text) else os.path.dirname(path_text)
+        # 路径可能整段都不存在 → 往上找到第一个存在的祖先
+        while cur and not os.path.isdir(cur):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return ""
+            cur = parent
+        if not cur:
+            return ""
+
+        while True:
+            parent = os.path.dirname(cur)
+            name = os.path.basename(cur).lower()
+            if (
+                name in _GENERIC_SUBDIRS
+                and parent
+                and parent != cur
+                and os.path.isdir(parent)
+            ):
+                cur = parent
+                continue
+            return cur
+
+    def _fallback_verify_task(
+        self,
+        prior_findings: str,
+        allowed_tools: Optional[List[str]],
+        extra_text: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """兜底取证任务：列一次目录。
+
+        目录从"前面几轮提到过的绝对路径"里取最近的一个；取不到就用授权根。
+        **只用一个工具、只看一层** —— 目的是拿证据，不是替 agent 把活干了。
+        """
+        import re
+
+        allowed = set(allowed_tools) if allowed_tools is not None else None
+        tool = ""
+        for name in ("list_directory", "directory_tree", "read_text_file"):
+            if allowed is None or name in allowed:
+                tool = name
+                break
+        if not tool:
+            return None
+
+        target = ""
+        haystack = ((prior_findings or "") + "\n" + (extra_text or "")).strip()
+        for m in reversed(re.findall(r"[A-Za-z]:[\\/][^\s\"'，,。；;）)]+", haystack)):
+            d = self._project_dir_of(m.rstrip("\\/"))
+            if d:
+                target = d
+                break
+
+        if not target:
+            try:
+                from core.path_resolver import authorized_roots
+
+                roots = authorized_roots()
+                workspace = [r for r in roots if r.name == "workspace"]
+                picked = (workspace or roots or [None])[0]
+                target = str(picked) if picked else ""
+            except (ImportError, OSError, RuntimeError) as exc:
+                self.logger.warning("Manager", f"取授权根失败: {exc}")
+        if not target:
+            return None
+
+        return {
+            "id": "t_verify",
+            "type": tool,
+            "params": {"path": target},
+            "rationale": "用户在断言工作状态，先看一眼磁盘再回答",
+        }
 
     def _guard_plan(
         self, user_input: str, context: Optional[Context]
@@ -231,6 +419,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
 
     @staticmethod
     def _fallback_plan(decision: Optional[IntentDecision]) -> PlanResult:
+
         """L2 也没产出计划时的兜底：当成"直接回答"，不要卡住用户。"""
         return PlanResult(
             intent=IntentType.TASK,

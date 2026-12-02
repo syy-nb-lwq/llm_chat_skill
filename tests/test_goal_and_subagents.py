@@ -140,9 +140,16 @@ async def test_runs_multiple_rounds_when_not_done():
 
 @pytest.mark.asyncio
 async def test_max_rounds_stops():
-    """轮次上限必须硬停 —— 这是防烧钱的第一道闸。"""
+    """轮次上限必须硬停 —— 这是防烧钱的第一道闸。
+
+    每轮结果**必须不同**：动作相同 + 结果相同会被判成原地打转（见
+    `test_same_action_same_result_stops`），那就测不到轮次上限了。
+    """
+    seq = {"n": 0}
+
     async def execute(plan):
-        return {"t": FakeResult(data={"x": 1})}
+        seq["n"] += 1
+        return {"t": FakeResult(data={"x": seq["n"]})}
 
     async def replan(prior):
         return _plan(done=False)
@@ -156,15 +163,43 @@ async def test_max_rounds_stops():
     assert result.rounds == 3
     assert result.stop_reason == STOP_MAX_ROUNDS
     assert result.completed is False
-    assert "轮次" in result.explanation
+    # 说法从"轮次"改成"步数预算"（docs/28 §2：预算单位是 step 不是「轮」）
+    assert "预算用尽" in result.explanation
+
+
+@pytest.mark.asyncio
+async def test_step_budget_stops_before_cycle_fuse():
+    """步数预算用尽就收尾 —— 不管 cycle 熔断还剩几次。"""
+    seq = {"n": 0}
+
+    async def execute(plan):
+        seq["n"] += 1
+        return {"t": FakeResult(data={"x": seq["n"]})}
+
+    async def replan(prior):
+        return _plan(done=False)
+
+    result = await run_goal_loop(
+        first_plan=_plan(done=False),
+        plan_fn=replan,
+        execute_fn=execute,
+        max_rounds=50,       # cycle 熔断远没到
+        max_steps=3,         # 第 1 轮 1 个工具步 + 第 2 轮 1 次规划 + 1 个工具步
+    )
+    assert result.stop_reason == STOP_MAX_ROUNDS
+    assert result.rounds < 50
+    assert result.steps >= 3
 
 
 @pytest.mark.asyncio
 async def test_budget_stops():
     """总时长预算 —— 第二道闸。"""
+    seq = {"n": 0}
+
     async def execute(plan):
         await asyncio.sleep(0.12)
-        return {"t": FakeResult(data={"x": 1})}
+        seq["n"] += 1
+        return {"t": FakeResult(data={"x": seq["n"]})}
 
     async def replan(prior):
         return _plan(done=False)
@@ -456,8 +491,11 @@ async def test_preparatory_round_forces_continue():
 @pytest.mark.asyncio
 async def test_preparatory_guard_respects_max_rounds():
     """兜底不能变成死循环：轮次用尽仍然要停。"""
+    seq = {"n": 0}
+
     async def execute(plan):
-        return {f"t{r}": FakeResult(data={"r": r}) for r in [1]}
+        seq["n"] += 1
+        return {f"t{seq['n']}": FakeResult(data={"r": seq["n"]})}
 
     async def replan(prior):
         return _plan(done=True, tasks=[{"id": "t1", "type": "create_tool", "params": {}}])
@@ -631,3 +669,95 @@ async def test_subagent_context_defaults_to_none(monkeypatch):
     pool = SubAgentPool(timeout_s=10)
     await pool._execute(SubAgentTask(goal="x", depth=1))
     assert captured["context"] is None
+
+
+# ============================================================
+# 11. 子智能体：断言驱动（docs/28 §4）—— 有产出 ≠ 完成
+# ============================================================
+
+@pytest.mark.asyncio
+async def test_subagent_checks_gate_completion(monkeypatch, tmp_path):
+    """**核心回归**：工具全跑成功，但验收断言没过 → 不许报 done。
+
+    改造前 `_execute` 是 `if findings: DONE`，所以"做了个开头就汇报完成"。
+    """
+    import agents.learning as learning_mod
+    import agents.manager as manager_mod
+    from core.agentkit.brief import AcceptanceCheck, TaskBrief
+
+    target = tmp_path / "out.py"
+
+    async def fake_plan(self, goal, *a, **kw):
+        return FakePlan(tool_tasks=[{"id": "s1", "type": "web_search",
+                                     "params": {"query": "x"}}], goal_done=True)
+
+    async def fake_execute_dag(self, tasks, *a, **kw):
+        return {"s1": FakeResult(success=True, data={"text": "查到点东西"})}
+
+    monkeypatch.setattr(manager_mod.ManagerAgent, "plan", fake_plan)
+    monkeypatch.setattr(learning_mod.LearningAgent, "execute_dag", fake_execute_dag)
+
+    brief = TaskBrief(
+        task_id="t1", goal="写个脚本",
+        checks=[AcceptanceCheck(id="ac_1", kind="file_exists",
+                                spec={"path": str(target)})],
+    )
+    task = SubAgentTask(goal="写个脚本", depth=1)
+    task._brief = brief
+
+    pool = SubAgentPool(timeout_s=10)
+    await pool._execute(task)
+
+    assert task.status == STATUS_FAILED, f"有产出但断言没过，不该报 {task.status}"
+    assert task.stop_reason != "accepted"
+    assert task.rounds >= 1
+    assert task.checks and task.checks[0]["passed"] is False
+    # 失败要能说清"还差哪一项"，而不是只说 failed
+    assert "ac_1" in (task.error or "")
+
+
+@pytest.mark.asyncio
+async def test_subagent_checks_pass_marks_done(monkeypatch, tmp_path):
+    import agents.learning as learning_mod
+    import agents.manager as manager_mod
+    from core.agentkit.brief import AcceptanceCheck, TaskBrief
+
+    target = tmp_path / "out.py"
+
+    async def fake_plan(self, goal, *a, **kw):
+        return FakePlan(tool_tasks=[{"id": "s1", "type": "write_script",
+                                     "params": {}}], goal_done=True)
+
+    async def fake_execute_dag(self, tasks, *a, **kw):
+        target.write_text("print('hi')\n", encoding="utf-8")
+        return {"s1": FakeResult(success=True, data={"path": str(target)})}
+
+    monkeypatch.setattr(manager_mod.ManagerAgent, "plan", fake_plan)
+    monkeypatch.setattr(learning_mod.LearningAgent, "execute_dag", fake_execute_dag)
+
+    brief = TaskBrief(task_id="t1", goal="写脚本",
+                      checks=[AcceptanceCheck(id="ac_1", kind="file_exists",
+                                              spec={"path": str(target)})])
+    task = SubAgentTask(goal="写脚本", depth=1)
+    task._brief = brief
+
+    await SubAgentPool(timeout_s=10)._execute(task)
+    assert task.status == STATUS_DONE
+    assert task.stop_reason == "accepted"
+    assert task.steps > 0, "步数必须记账（docs/28 I9）"
+
+
+# ============================================================
+# 12. 池子不再把角色预算压扁（docs/28 D2）
+# ============================================================
+
+def test_pool_steps_are_not_flattened_by_role_min():
+    pool = SubAgentPool()
+    # 旧写法 min(2, role.budget) 会让所有角色都只有 2 轮
+    assert pool.max_steps >= 60, f"池子上限 {pool.max_steps} 会把 implementer 的 60 步压扁"
+    assert pool.max_rounds == pool.max_steps      # 旧名 = 步数
+
+
+def test_pool_accepts_legacy_max_rounds_kwarg():
+    pool = SubAgentPool(max_rounds=7)
+    assert pool.max_steps == 7

@@ -21,6 +21,12 @@ from infra.auth import require_auth
 from infra.config import ConfigError, config
 from infra.logger import get_logger
 from core.exception_policy import downgrade
+from core.workspace_paths import (
+    ERR_RESERVED,
+    WorkspacePathError,
+    guard_write,
+    within,
+)
 
 
 app = FastAPI(title="Skill Agent API")
@@ -1066,26 +1072,32 @@ def _resolve_artifact(name: str) -> Path:
     """把 URL 里的名字解析成 workspace 内的真实文件。
 
     **必须挡路径穿越**:`../../.env` 这类输入会让整个鉴权形同虚设。
+
+    校验不在这里手写，而是和写路径共用 `core/workspace_paths`：
+    下载口原来比写口严（它挡了 `resolve()` 出圈，写口只挡字符串 `..`），
+    于是 `output/` 被换成软链时两边结论相反 —— 写得进去，却下不到，
+    或者反过来：写口把外面东西搬进来，下载口照发。判据只能有一份。
     """
     raw = (name or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="文件名不能为空")
     # 统一分隔符，避免 Windows 反斜杠绕过
     raw = raw.replace("\\", "/")
-    if raw.startswith("/") or ".." in raw.split("/"):
-        raise HTTPException(status_code=400, detail="非法路径")
-
-    root = _ARTIFACT_ROOT.resolve()
-    try:
-        target = (root / raw).resolve()
-    except Exception:
-        raise HTTPException(status_code=400, detail="非法路径")
 
     try:
-        target.relative_to(root)
-    except ValueError:
-        # 解析后跑到工作区外面去了
-        raise HTTPException(status_code=403, detail="只能下载工作区内的文件")
+        # `agents/`、`tools/` 里的东西是用户的资产，可以下载；
+        # `_run/` 是执行器的中间产物区（草稿 + 临时脚本），不对外。
+        target = guard_write(raw, _ARTIFACT_ROOT, allow_reserved=("agents", "tools"))
+    except WorkspacePathError as exc:
+        if exc.code == ERR_RESERVED:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "草稿目录不对外提供下载：`_run/` 是执行器的中间产物区。"
+                    "交付物请让 agent 生成到 output/，或用 publish_artifact 登记。"
+                ),
+            )
+        raise HTTPException(status_code=400, detail=f"非法路径：{exc}")
 
     if not target.is_file():
         # 历史消息里的产物链接会一直留在对话里，文件却可能已经被清理/删掉了。
@@ -1127,6 +1139,10 @@ async def list_artifacts(request: Request, limit: int = 200):
                 continue
         except Exception as exc:
             downgrade(exc, where='backend/main.py')
+        # 软链指向工作区外的不列 —— 列出来点开就是 400，
+        # 「列表里有、下载不了」比不列更让人困惑。
+        if not within(path, root):
+            continue
         try:
             stat = path.stat()
         except OSError:
@@ -1340,6 +1356,26 @@ def _session_id_from_request(request: Request) -> str:
     return (request.query_params.get("session_id") or "").strip()
 
 
+def _recent_brief(msgs: Any, limit: int = 6) -> "list[dict]":
+    """把"最近几条消息"压成面板要的 `{role, content}`。
+
+    `ShortTermMemory.get_recent_messages()` 返的是 `SessionMessage` **对象**，
+    而这里原来写的是 `m.get("role")` —— 于是 `/api/memory/overview` 的短期段
+    永远报 `'SessionMessage' object has no attribute 'get'`，面板上那一块一直空着。
+    两种形态都接：底层哪天换回 dict 也不会再炸。
+    """
+    out: "list[dict]" = []
+    for m in list(msgs or [])[-limit:]:
+        if isinstance(m, dict):
+            role = m.get("role", "")
+            content = m.get("content") or ""
+        else:
+            role = getattr(m, "role", "")
+            content = getattr(m, "content", "") or ""
+        out.append({"role": str(role), "content": str(content)[:180]})
+    return out
+
+
 @app.get("/api/memory/overview")
 async def memory_overview(request: Request):
     """记忆全景 —— 让用户看到"系统到底记得什么"。
@@ -1369,13 +1405,7 @@ async def memory_overview(request: Request):
             session_id, limit=40
         ) or []
         short["count"] = len(recent)
-        short["recent"] = [
-            {
-                "role": m.get("role", ""),
-                "content": str(m.get("content") or "")[:180],
-            }
-            for m in recent[-6:]
-        ]
+        short["recent"] = _recent_brief(recent)
     except Exception as exc:
         short["error"] = str(exc)
     out["short_term"] = short

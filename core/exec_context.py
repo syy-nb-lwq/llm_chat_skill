@@ -20,14 +20,22 @@
 注意：`run_in_executor` / 线程池**不会**复制上下文，那种场景取不到，
 读不到就退回默认作用域（不隔离），**不能因此抛异常**。
 
-## 作用域键（scope_key）
+## 隔离维度 = 会话 + agent（两层，分开算）
 
-隔离目录名 = `会话slug + 哈希`（agent 隔离由脚本名 execution_id 后缀承担）：
+- `scope_key`（会话级）= `会话slug + 哈希`。`write_script` 拿它当"这个会话的
+  脚本目录"——同一会话内稳定，下一轮还能引用上一轮存的脚本。
+- `agent_dir_name()`（agent 级），执行目录拼成 `_run/<scope_key>/<agent_dir>`。
 
-- 带会话前缀：人工排查时一眼看出是哪个会话的目录；
-- 带哈希：避免不同 id 拼出同一个目录名（slug 化可能有碰撞）。
+**为什么不把 agent 拼进 `scope_key`**：两类调用对"稳定"的要求不同。
+脚本目录要跨轮稳定（主链下一轮要找到上次的脚本），执行目录要按 agent 隔离
+（并发子智能体不能互相覆盖半成品）。混在一个键里，必然牺牲其中一边。
 
-默认（没有任何上下文时）是 `default` —— 行为和以前一样。
+**为什么 agent 必须进执行目录**：早先靠"脚本名带 execution_id 后缀"做 agent 隔离，
+那只能护住脚本文件本身。脚本里 `open("output/x.mp4", "w")` 这种相对路径仍然落在
+同一个目录 —— 同会话 main + 三个子智能体并发，四份 `output/x.mp4` 互相覆盖，
+产物收集又按 mtime 差集，用户只会看到最后一份。
+
+默认（没有任何上下文时）是 `default` + `main` —— 行为和以前一样。
 """
 from __future__ import annotations
 
@@ -130,6 +138,26 @@ def current_scope_key() -> str:
 def current_agent_id() -> str:
     """当前智能体 id（子智能体运行时是它自己的，主智能体是 `main`）。"""
     return get_exec_context().agent_id
+
+
+#: 没有 agent 上下文时用的目录名（主链与"没设上下文"的旧调用路径共用）
+DEFAULT_AGENT_DIR = "main"
+
+
+def agent_dir_name(agent_id: str = "") -> str:
+    """把 agent id 变成安全的目录名。
+
+    子智能体的 id 形如 `sub_1a2b3c4d`，返工的 attempt 可能是 `t0003@r2` ——
+    `@` 在 Windows 上虽能建目录，但会进日志、URL、观测面板，容易出歧义，
+    所以统一 slug 化。
+
+    空 id 落到 `main`：主链（`core/agent.py` 显式设 `agent_id="main"`）与
+    没设上下文的旧调用路径因此落在同一个执行目录，行为和改造前一致。
+    """
+    raw = str(agent_id or "").strip()
+    if not raw:
+        return DEFAULT_AGENT_DIR
+    return _slug(raw, max_len=24)
 
 
 def scope_prefix(*, fallback: str = "default") -> str:
