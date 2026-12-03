@@ -128,6 +128,10 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         self._exec_ctxs: "OrderedDict[str, Any]" = OrderedDict()
         # 后台反馈重评任务
         self._feedback_tasks: set = set()
+        #: 轮末"附加价值"任务（critic / 技能收割 / 工具自修复）。
+        #: 这些任务不影响本轮回答的正确性，但**曾经被 await**，
+        #: 会话队列又是串行的 → 用户下一条消息要等它们跑完（实测 13s）。
+        self._bg_tasks: set = set()
         self.memory = self.critic.memory
 
     # ===== 用户画像写入(长期记忆) =====
@@ -599,7 +603,12 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
     def _persist_turn(self, tc: TurnContext) -> None:
         """阶段 5：把这一轮的轨迹交给后台（critic / 技能收割 / 工具自修复）。
 
-        全部挂到 `pending_async`，由 `_end_turn` 统一 await —— 不阻塞回答。
+        **这些任务不 await**（`_spawn_background`）—— 它们只产出附加价值：
+        质量评分、技能沉淀、工具自修复。任何一个慢都不该让用户等，
+        更不该让**下一条消息**排在它后面。
+
+        实机（2026-12）：三项加起来 13s，而它们全跑在 `_end_turn` 里，
+        会话队列串行 → 用户看到的"回答完了但发不出下一句"就是这个。
         """
         # 长期记忆：把「这一问 + 这一答」交进累积窗口。
         #
@@ -632,23 +641,26 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         )
         # 工具自修复：自己造的工具反复失败 → 让它自己修一版
         # （后台跑，不阻塞回答；只动 agent 自己造的，内置源码不碰）
-        tc.pending_async.append(asyncio.ensure_future(self._repair_tools()))
-
+        # 以下三项**都只产出附加价值**，一律挂后台、当场不 await。
+        # 顺序无关紧要，但都排在回答之后启动，避免抢本轮的执行资源。
+        self._spawn_background("repair_tools", self._repair_tools())
         # 方法论自增长：**只有真的做完了**才沉淀经验
-        # （失败的轨迹没有复用价值；提炼本身在后台跑，不阻塞回答）
+        # （失败的轨迹没有复用价值）
         if tc.goal is not None and tc.goal.completed:
-            tc.pending_async.append(asyncio.ensure_future(
+            self._spawn_background(
+                "harvest_skill",
                 self._harvest_skill(
                     tc.user_input, tc.tool_results, tc.goal.rounds,
                     tc.planned_tasks,
                     session_id=self.identity.session_id if self.identity else self.session_id,
-                )
-            ))
+                ),
+            )
 
-        # 异步执行 critic,收集到 pending_async 末尾 await
-        tc.pending_async.append(asyncio.ensure_future(
-            self._evaluate_with_skill_quality(execution_context)
-        ))
+        # critic：算质量分、记技能使用结果、产出改进补丁。
+        # **不能等它** —— 它要打模型、写补丁，实测 10s 量级。
+        self._spawn_background(
+            "critic", self._evaluate_with_skill_quality(execution_context)
+        )
         # 存住这一轮的执行上下文 —— 下一轮用户如果纠正,
         # 就能拿它重评(docs/14 §2.3)
         self._last_exec_ctx = execution_context
@@ -658,10 +670,90 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
             while len(self._exec_ctxs) > 20:
                 self._exec_ctxs.popitem(last=False)
 
+    def _spawn_background(self, label: str, coro) -> None:
+        """把"附加价值"任务挂到后台：持引用防 GC，异常只记日志。
+
+        ## 为什么不能 await
+
+        critic / 技能收割 / 工具自修复都是**锦上添花**：它们失败不影响
+        这一轮回答的正确性，但都很慢（critic 要打模型，10s 量级）。
+        以前它们挂在 `pending_async` 里由 `_end_turn` 统一 await，
+        而会话队列是**串行**的 —— 后果是用户发下一条消息时，
+        上一轮的后台任务还没跑完，整条队列跟着等（实测 13s）。
+
+        ## 为什么不直接 create_task
+
+        不持引用的话，任务可能在跑完前被 GC 回收（asyncio 文档明确要求持引用）；
+        异常也没有人接，会变成 "Task exception was never retrieved"。
+
+        Args:
+            label: 日志里用的名字，出问题能定位是哪一项。
+            coro: 协程对象。**调度失败时会被 close**，否则留下 never awaited 告警。
+        """
+        try:
+            task = asyncio.create_task(coro, name=f"bg:{label}")
+        except (RuntimeError, TypeError) as exc:
+            try:
+                coro.close()
+            except Exception as close_exc:
+                downgrade(close_exc, where="core/agent.py::_spawn_background")
+            self.logger.warning("Agent", f"后台任务调度失败({label}): {exc}")
+            return
+
+        self._bg_tasks.add(task)
+
+        def _done(t: asyncio.Task) -> None:
+            self._bg_tasks.discard(t)
+            if t.cancelled():
+                return
+            exc = t.exception()
+            if exc is not None:
+                self.logger.warning("Agent", f"后台任务失败({label}): {exc}")
+
+        task.add_done_callback(_done)
+
+    async def flush_background(self, timeout: float = 0.0) -> None:
+        """等后台任务跑完（测试 / 关停 / 需要顺序保证时用）。
+
+        `timeout` 为 0 表示无限等；超时只告警不抛 —— 后台任务永远不能
+        把调用方拖垮。
+
+        **只做一次快照，不循环**：任务完成后由 done_callback 从集合里摘掉，
+        而回调是 `call_soon` 投递的，`gather` 返回时它可能还没跑。
+        写成 `while self._bg_tasks: await gather(...)` 会在
+        "已经完成但还没被摘掉"的状态里空转（实测直接把测试跑挂）。
+        """
+        pending = [t for t in self._bg_tasks if not t.done()]
+        if not pending:
+            # 顺手把已完成的摘掉：否则集合会一直挂着旧引用
+            self._bg_tasks = {t for t in self._bg_tasks if not t.done()}
+            return
+
+        gathered = asyncio.gather(*pending, return_exceptions=True)
+        if timeout and timeout > 0:
+            try:
+                await asyncio.wait_for(gathered, timeout=timeout)
+            except asyncio.TimeoutError:
+                self.logger.warning(
+                    "Agent", f"后台任务未在 {timeout}s 内完成: {len(pending)} 个"
+                )
+                return
+        else:
+            await gathered
+
+        # 回调可能还没执行，这里主动把已完成的摘掉，避免集合长期挂着旧引用
+        for task in list(self._bg_tasks):
+            if task.done():
+                self._bg_tasks.discard(task)
+
     async def _end_turn(self, tc: TurnContext) -> None:
         """轮末收尾：还原执行上下文、drain 事件、收 trace、收工作记忆。
 
         **不管这一轮成功还是抛异常，都必须走这里** —— 它是生命周期边界。
+
+        **只 drain 事件回调**（顺序必须保证，否则前端收到的事件乱序）。
+        critic / 技能收割 / 工具自修复已经由 `_persist_turn` 挂到后台，
+        不在这里等 —— 等了就会把下一条消息堵在会话队列里。
         """
         # 还原执行上下文（子智能体各自设置自己的 agent_id）
         try:

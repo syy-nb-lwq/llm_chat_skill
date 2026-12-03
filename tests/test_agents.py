@@ -220,7 +220,11 @@ async def test_manager_plan_passes_context_to_llm(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_manager_plan_without_context_keeps_old_behavior(monkeypatch):
-    """不传 context 时,user prompt 应保持原 user_input。"""
+    """不传 context 时,user prompt 以原 user_input 开头，参考块附在**末尾**。
+
+    「原样保留输入」这条契约仍然成立；变的是易变块（工作区/技能详情/工具健康度）
+    现在跟在输入后面 —— 放前面会让 system + 历史的公共前缀每轮都失效。
+    """
     captured = {}
 
     class CapturingLLM(LLMClient):
@@ -232,11 +236,13 @@ async def test_manager_plan_without_context_keeps_old_behavior(monkeypatch):
             captured["messages"] = messages
             return json.dumps({"intent": "x", "tool_tasks": []}, ensure_ascii=False)
 
-        async def _complete(self, messages, temperature=None):
+        async def _complete(self, messages, temperature=None, model=None):
             return await self.chat_with_retry(messages)
 
-        async def _stream(self, messages, temperature=None):
-            yield "ok"
+        async def _stream(self, messages, temperature=None, model=None):
+            # 规划改走流式后，这里也要捕获 —— 否则 captured 里只剩 L1 的 prompt
+            captured["messages"] = messages
+            yield json.dumps({"intent": "x", "tool_tasks": []}, ensure_ascii=False)
 
         async def stream(self, messages, **kw):
             async for c in self._stream(messages):
@@ -254,7 +260,11 @@ async def test_manager_plan_without_context_keeps_old_behavior(monkeypatch):
 
     user_msgs = [x for x in captured["messages"] if x.get("role") == "user"]
     assert len(user_msgs) == 1
-    assert user_msgs[0]["content"] == "查一下厦门明天的天气"
+    content = user_msgs[0]["content"]
+    assert content.startswith("查一下厦门明天的天气"), content[:80]
+    # 易变块只能出现在末尾
+    if "【本轮参考" in content:
+        assert content.index("【本轮参考") > content.index("厦门")
 
 
 # ===== emit 顺序(B3 修复) =====

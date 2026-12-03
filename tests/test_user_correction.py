@@ -268,6 +268,9 @@ async def test_agent_detects_correction_and_reevaluates(monkeypatch, tmp_path):
 
     # 第 1 轮:正常回答
     await agent.handle("帮我查天气", on_event=None)
+    # critic 在轮末是**后台**跑的（不等它，否则会把下一条消息堵在队列里）。
+    # 这里关心的是"它最终记了什么"，所以显式等一次。
+    await agent.flush_background()
 
     # 第 1 轮被记成成功(工具全通 + 没被纠正)
     assert store.get_recent_successes()
@@ -315,6 +318,8 @@ async def test_agent_normal_followup_does_not_trigger_correction(monkeypatch, tm
     monkeypatch.setattr(agent.manager, "plan", _plan)
 
     await agent.handle("帮我查天气", on_event=None)
+    # 同上：critic 已改后台，断言它的产物前先等一次
+    await agent.flush_background()
     exec_id = agent._last_exec_ctx.execution_id
     await agent.handle("那再帮我查一下上海", on_event=None)
 

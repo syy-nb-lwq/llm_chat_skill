@@ -224,6 +224,14 @@ class Config(BaseSettings):
     intent_l1_enabled: bool = Field(True, description="Enable L1 closed-set intent classifier")
     intent_l1_threshold: float = Field(0.75, description="Confidence threshold to decide at L1")
     intent_model: str = Field("", description="Optional model override for L1 (empty = main model)")
+    # L2 规划：流式 + 边生成边解析。
+    #
+    # 收益有两块：①根对象一闭合就停读；②JSON 尾部被截断时能救回已经闭合的
+    # tool_task，不用整段重试（重试一次 ≈ 8s，是规划 p90 的主因）。
+    # 留一个开关是因为各家 provider 的流式行为不完全一致，出问题能一行退回。
+    planner_stream_enabled: bool = Field(
+        True, description="Stream L2 planning and parse incrementally"
+    )
 
     # 认证：本地单用户，已无鉴权。以下两个字段仅为兼容旧 .env 保留，不再生效。
     owner_token: str = Field("", description="[已废弃] Owner token for admin APIs")

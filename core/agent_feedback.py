@@ -151,17 +151,29 @@ class FeedbackMixin:
         return self._reevaluate(ctx, signal.text)
 
     def _reevaluate(self, ctx, feedback: str):
-        """用反馈重评一次执行,并撤销它之前的成功记录。"""
+        """用反馈重评一次执行,并撤销它之前的成功记录。
+
+        **必须先等后台 critic 跑完**：critic 现在不 await（见
+        `Agent._spawn_background`），如果它还没把"上一轮成功"写进去就撤销，
+        `remove_success` 会扑空，账本里这条既留在成功里、又记一次失败，
+        采纳率就失真了。等待放在这里而不是轮首，是因为只有纠正这条路径
+        真的依赖那个顺序。
+        """
         retry_ctx = replace(ctx, user_feedback=feedback)
+        return asyncio.ensure_future(self._reevaluate_after_critic(ctx, retry_ctx))
+
+    async def _reevaluate_after_critic(self, ctx, retry_ctx):
+        try:
+            await self.flush_background(timeout=30)
+        except Exception as exc:      # 等待本身失败也不能挡住重评
+            downgrade(exc, where="core/agent_feedback.py::_reevaluate")
         try:
             self.memory.remove_success(ctx.trace_id)
         except Exception as exc:
             self.logger.warning("Agent", f"撤销上一轮成功记录失败: {exc}")
         # 重评用的是**同一个**技能 → 这次"被纠正"必须记到那个技能头上,
         # 否则技能质量账本里看不到真实的不满意(docs/14 §2.4)
-        return asyncio.ensure_future(
-            self._evaluate_with_skill_quality(retry_ctx)
-        )
+        return await self._evaluate_with_skill_quality(retry_ctx)
 
     def apply_explicit_feedback(
         self,

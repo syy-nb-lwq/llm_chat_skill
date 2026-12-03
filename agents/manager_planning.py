@@ -20,6 +20,7 @@ from agents.manager_types import IntentType, PlanResult
 from agents.prompts import (
     build_plan_schema,
     build_plan_system_prompt,
+    build_plan_tail,
     health_block,
     workspace_block,
 )
@@ -98,8 +99,8 @@ class ManagerPlanningMixin:
         """规划 schema —— 模板在 `agents/prompts.py`，这里只提供可用工具名。"""
         return build_plan_schema(self._available_tool_names())
 
-    def system_prompt(self) -> str:
-        """规划提示词 —— 模板在 `agents/prompts.py`，这里只负责取数据。"""
+    def _allowed_skills(self) -> List[Skill]:
+        """当前可见技能（有白名单就只留白名单内的）。"""
         skills = self.skill_store.list_all()
         allow_skills = _plan_allowed_skills.get()
         if allow_skills is not None:
@@ -108,13 +109,41 @@ class ManagerPlanningMixin:
                 s for s in skills
                 if s.name in allowed or f"{s.name}@{s.version}" in allowed
             ]
+        return skills
+
+    def system_prompt(self) -> str:
+        """规划提示词 —— **只拼逐轮不变的部分**。
+
+        ## 为什么这里不能有"这一轮才有的东西"
+
+        服务端上下文缓存按**前缀**命中：system prompt 里只要有一处随轮次变动
+        （工作区清单 / 工具健康度 / 按 query 召回的技能详情），
+        从那一处往后（含整段对话历史）每轮都要重新 prefill。
+        实测 system prompt 7k 字符 → 约 3.5s，几乎全是白付的。
+
+        易变块改由 `_plan_tail()` 拼到 user prompt 末尾 —— 位置变了，信息没少。
+        技能目录也**不按 query 重排**（重排会让目录顺序每轮不同，同样是缓存杀手）。
+        """
+        catalog, _detail = self._format_skills_parts(self._allowed_skills(), query="")
         return build_plan_system_prompt(
-            skills_list=self._format_skills(
-                skills, query=_current_planning_input.get() or ""
-            ),
-            workspace_block=workspace_block(),
-            health_block=health_block(),
             tools=self._tool_signatures(),
+            skills_catalog=catalog,
+        )
+
+    def _plan_tail(self) -> str:
+        """本轮易变块：召回到的技能详情 + 工作区现状 + 工具健康度。
+
+        必须在 `_current_planning_input` 已设置的作用域内调用 ——
+        技能召回要看"这一轮在规划什么"。
+        """
+        query = _current_planning_input.get() or ""
+        _catalog, detail = self._format_skills_parts(
+            self._allowed_skills(), query=query
+        )
+        return build_plan_tail(
+            skill_detail=detail,
+            workspace=workspace_block(),
+            health=health_block(),
         )
 
     async def _llm_plan(
@@ -199,6 +228,28 @@ class ManagerPlanningMixin:
             llm_plan, enriched_input=enriched_input, intent_hint=intent_hint
         )
 
+    async def _think_plan_json(self, prompt: str, schema: Dict) -> Dict:
+        """规划调用：优先流式（可早停 / 截断可救），失败退回普通调用。
+
+        两条路径喂的是同一份 messages（`BaseAgent._build_messages`），
+        返回的也是同一种 dict —— 下游 `_build_plan_result` 不需要知道用的是哪条。
+
+        为什么还要留非流式兜底：流式解析对 provider 的实现更敏感
+        （有的会先吐 role、有的会分片切在 UTF-8 中间）。出问题不能
+        "规划直接不可用"，退回一次普通调用即可。
+        """
+        from infra.config import config
+
+        if getattr(config, "planner_stream_enabled", True):
+            try:
+                return await self.think_json_stream(prompt, schema)
+            except Exception as exc:
+                downgrade(exc, where="agents/manager_planning.py::_think_plan_json")
+                self.logger.warning(
+                    "Manager", f"流式规划失败，退回普通调用: {exc}"
+                )
+        return await self.think_json(prompt, schema)
+
     async def _ask_planner(
         self,
         user_input: str,
@@ -232,14 +283,17 @@ class ManagerPlanningMixin:
             # 同 session 并发两个请求时实例属性会串。
             _plan_token = _current_planning_input.set(enriched_input)
             try:
-                llm_plan = await self.think_json(
-                    self._build_user_prompt(
-                        enriched_input, context, intent_hint, profile_block,
-                        prior_findings=prior_findings,
-                        constraint_block=constraint_block,
-                    ),
-                    self.plan_schema,
+                prompt = self._build_user_prompt(
+                    enriched_input, context, intent_hint, profile_block,
+                    prior_findings=prior_findings,
+                    constraint_block=constraint_block,
                 )
+                # 易变块（技能详情 / 工作区 / 工具健康度）挂在**输入末尾**：
+                # 放前面会让 system + 历史这段公共前缀每轮都失效。
+                tail = self._plan_tail()
+                if tail:
+                    prompt = f"{prompt}\n\n{tail}"
+                llm_plan = await self._think_plan_json(prompt, self.plan_schema)
             finally:
                 _current_planning_input.reset(_plan_token)
         except Exception as e:
@@ -572,33 +626,54 @@ class ManagerPlanningMixin:
         return kept, dropped
 
     def _format_skills(self, skills: List[Skill], query: str = "") -> str:
-        """技能注入：**两阶段召回**（目录 + 详情），不再全量倾倒。
+        """技能注入的**合并视图**（目录 + 详情拼一起）。
 
-        ## 为什么要改
+        生产路径已改成 `_format_skills_parts()`（目录进 system、详情进尾部）；
+        这里保留合并版，给单测与外部调用方一个字符串。
+        """
+        catalog, detail = self._format_skills_parts(skills, query=query)
+        out = [
+            "可用技能目录（只有名字和一句话能力；下面是**与本次任务相关**的技能详情）：",
+            catalog,
+        ]
+        if detail:
+            out.append("")
+            out.append("与本次任务相关的技能详情（按方法执行）：")
+            out.append(detail)
+        else:
+            out.append("")
+            out.append("（本次没有匹配到特别相关的技能，按通用方式规划即可。）")
+        return "\n".join(out)
 
-        之前是把**所有** active 技能的 name + capability + method 全塞进
-        system prompt（`docs/17` P1-4 点了名：技能库养到 10 个就装不下，
-        而且 `SkillRegistry.match()` 这个带 top_k 的召回接口**从来没被
-        生产代码调用过** —— 是个死接口）。
+    def _format_skills_parts(
+        self, skills: List[Skill], query: str = ""
+    ) -> Tuple[str, str]:
+        """两阶段召回的**分离版**：`(目录, 详情)`。
 
-        全量注入的三个后果：
-        1. 提示词随技能数**线性膨胀**；
-        2. planner 在几十个技能里挑，选择成本线性上升；
-        3. 与"上下文按需投喂"的目标直接冲突。
+        ## 为什么要拆
 
-        ## 现在怎么做
+        目录是"有什么可用"，只要技能库不变就逐轮相同 → 可以进 system prompt
+        被上下文缓存命中；详情按当前输入召回，**每轮都可能不同** → 必须放尾部。
 
-        - **阶段一 · 目录**：所有技能各一行「名字 + 一句话能力」，有上限
-          （`SKILL_CATALOG_LIMIT`）。planner 知道"有什么可用"，但看不到细节。
-        - **阶段二 · 详情**：按当前输入召回 top-k（`SKILL_DETAIL_TOP_K`），
-          给出完整方法与步骤 —— 这才是真正影响执行的细节。
-
-        召回用现成的 `SkillStore.match()`（会过滤被降级的技能）。
+        目录**刻意不按 query 重排**：把召回命中的排前面看着贴心，代价是
+        目录顺序每轮变化，整段前缀缓存随之失效。命中信息由"详情"表达，
+        不需要靠排序再表达一次。
         """
         if not skills:
-            return "(暂无技能)"
+            return "(暂无技能)", ""
 
-        # --- 阶段一：目录 ---
+        # --- 阶段一：目录（固定顺序，逐轮不变）---
+        catalog: List[str] = []
+        for s in skills[: self.SKILL_CATALOG_LIMIT]:
+            cap = (s.capability or "").strip().replace("\n", " ")[:80]
+            catalog.append(f"- {s.name}" + (f": {cap}" if cap else ""))
+        if len(skills) > self.SKILL_CATALOG_LIMIT:
+            catalog.append(
+                f"- …（另有 {len(skills) - self.SKILL_CATALOG_LIMIT} 个技能未列出，"
+                f"需要的话说出技能名）"
+            )
+
+        # --- 阶段二：详情（按当前输入召回 top-k）---
         matched: List[Skill] = []
         if query:
             try:
@@ -607,44 +682,19 @@ class ManagerPlanningMixin:
                 self.logger.warning("Manager", f"技能召回失败: {exc}")
                 matched = []
 
-        matched_names = {s.name for s in matched}
-        # 召回命中的排前面，其余按原顺序
-        ordered = matched + [s for s in skills if s.name not in matched_names]
+        detail: List[str] = []
+        for s in matched:
+            detail.append(f"### {s.name}")
+            if s.capability:
+                detail.append(f"能力: {s.capability}")
+            if s.method:
+                detail.append(f"方法: {s.method}")
+            steps = getattr(s, "steps", None) or []
+            if steps:
+                for st in steps[:8]:
+                    tool = f" → {st.tool}" if getattr(st, "tool", "") else ""
+                    desc = (getattr(st, "description", "") or "").strip()
+                    detail.append(f"  {getattr(st, 'id', '')}.{desc}{tool}")
+            detail.append("")
 
-        catalog: List[str] = []
-        for s in ordered[: self.SKILL_CATALOG_LIMIT]:
-            cap = (s.capability or "").strip().replace("\n", " ")[:80]
-            catalog.append(f"- {s.name}" + (f": {cap}" if cap else ""))
-        if len(ordered) > self.SKILL_CATALOG_LIMIT:
-            catalog.append(
-                f"- …（另有 {len(ordered) - self.SKILL_CATALOG_LIMIT} 个技能未列出，"
-                f"需要的话说出技能名）"
-            )
-
-        parts = [
-            "可用技能目录（只有名字和一句话能力；下面是**与本次任务相关**的技能详情）：",
-            *catalog,
-        ]
-
-        # --- 阶段二：详情 ---
-        if matched:
-            parts.append("")
-            parts.append("与本次任务相关的技能详情（按方法执行）：")
-            for s in matched:
-                parts.append(f"### {s.name}")
-                if s.capability:
-                    parts.append(f"能力: {s.capability}")
-                if s.method:
-                    parts.append(f"方法: {s.method}")
-                steps = getattr(s, "steps", None) or []
-                if steps:
-                    for st in steps[:8]:
-                        tool = f" → {st.tool}" if getattr(st, "tool", "") else ""
-                        desc = (getattr(st, "description", "") or "").strip()
-                        parts.append(f"  {getattr(st, 'id', '')}.{desc}{tool}")
-                parts.append("")
-        else:
-            parts.append("")
-            parts.append("（本次没有匹配到特别相关的技能，按通用方式规划即可。）")
-
-        return "\n".join(parts)
+        return "\n".join(catalog), "\n".join(detail).strip()

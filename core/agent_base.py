@@ -2,7 +2,7 @@
 import json
 import re
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from infra.llm import get_llm_client
 from infra.logger import get_logger
@@ -130,24 +130,7 @@ class BaseAgent(ABC):
         retries: int = 3,
     ) -> Any:
         """单轮 LLM 调用"""
-        # 组装 messages
-        messages = []
-        
-        # 添加 Soul prompt (如果启用)
-        soul_prompt = self.get_soul_prompt()
-        if soul_prompt:
-            messages.append({"role": "system", "content": soul_prompt})
-        
-        # 添加 Agent 自己的 system prompt
-        system = self.system_prompt()
-        if system:
-            if messages and messages[0]["role"] == "system":
-                # 合并 Soul 和 system prompt
-                messages[0]["content"] = messages[0]["content"] + "\n\n" + system
-            else:
-                messages.append({"role": "system", "content": system})
-        
-        messages.append({"role": "user", "content": user_prompt})
+        messages = self._build_messages(user_prompt)
         last_err = None
         for attempt in range(1, retries + 1):
             self.logger.info(self.name, f"LLM 请求 (尝试 {attempt}/{retries})")
@@ -170,11 +153,122 @@ class BaseAgent(ABC):
             self.logger.warning(self.name, f"{last_err},重试 ({attempt}/{retries})")
         raise ValueError(f"{self.name}: 重试 {retries} 次仍无法产出符合 schema 的输出: {last_err}")
 
+    def _build_messages(self, user_prompt: str) -> List[Dict[str, str]]:
+        """system(+soul) + user。流式与非流式共用，保证两条路径喂的是同一份提示词。"""
+        messages: List[Dict[str, str]] = []
+
+        # 添加 Soul prompt (如果启用)
+        soul_prompt = self.get_soul_prompt()
+        if soul_prompt:
+            messages.append({"role": "system", "content": soul_prompt})
+
+        # 添加 Agent 自己的 system prompt
+        system = self.system_prompt()
+        if system:
+            if messages and messages[0]["role"] == "system":
+                # 合并 Soul 和 system prompt
+                messages[0]["content"] = messages[0]["content"] + "\n\n" + system
+            else:
+                messages.append({"role": "system", "content": system})
+
+        messages.append({"role": "user", "content": user_prompt})
+        return messages
+
     async def think_json(self, user_prompt: str, schema: Dict) -> Dict:
         return await self.think(user_prompt, output_schema=schema)
 
+    async def think_json_stream(
+        self,
+        user_prompt: str,
+        schema: Dict,
+        *,
+        on_task: Optional[Callable[[Dict], None]] = None,
+    ) -> Dict:
+        """流式版的 `think_json`：**边生成边解析**。
+
+        比非流式强在两点（见 `core/stream_json.py` 的模块说明）：
+
+        1. 根对象一闭合就停读，不等模型多吐的解释；
+        2. JSON 尾部被截断时，把已经闭合的 tool_task 捞回来照常执行，
+           而不是整段判失败再来一次（重试一次 ≈ 8s，p90 的主因）。
+
+        `on_task` 每拿到一个**完整**的任务对象就回调一次 —— 现在只用于
+        观测/日志，也为将来的"先到的任务先执行"留了口子。
+        """
+        from core.stream_json import JsonStreamParser
+
+        messages = self._build_messages(user_prompt)
+        parser = JsonStreamParser()
+        self.logger.info(self.name, "LLM 请求 (流式)")
+        stream = await self.llm.chat(messages, stream=True)
+        chunks = 0
+        try:
+            async for delta in stream:
+                if not delta:
+                    continue
+                chunks += 1
+                parser.feed(delta)
+                if on_task is not None:
+                    for task in parser.new_tasks():
+                        try:
+                            on_task(task)
+                        except Exception as exc:
+                            downgrade(exc, where="core/agent_base.py::on_task")
+                if parser.done:
+                    break          # 够了，别再等后面的话
+        finally:
+            # 提前 break 时把上游生成器关掉，否则连接与任务会挂着
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except Exception as exc:
+                    downgrade(exc, where="core/agent_base.py::aclose")
+
+        obj = parser.result()
+        if obj is not None and _validate_against(obj, schema):
+            return obj
+
+        salvaged = parser.salvage()
+        if salvaged is not None and _validate_against(salvaged, schema):
+            self.logger.warning(
+                self.name,
+                f"规划 JSON 不完整，已抢救出 {len(salvaged.get('tool_tasks') or [])} 个完整任务"
+                f"（共收到 {chunks} 片）",
+            )
+            return salvaged
+
+        raise ValueError(f"{self.name}: 流式输出无法解析为符合 schema 的结果")
+
 
 _JSON_RE = re.compile(r"\{[\s\S]*\}")
+
+
+def _passes_schema(obj: Any, schema: Optional[Dict]) -> bool:
+    """schema 的**宽松**校验：required 键 + 顶层 enum。
+
+    与非流式路径（`_try_parse_json`）保持同一口径 —— 两条路径对"这份计划
+    能不能用"的判断必须一致，否则会出现"流式能过、普通调用不能过"的怪事。
+    """
+    if schema is None:
+        return True
+    if not isinstance(obj, dict):
+        return False
+    required = schema.get("required", [])
+    if not all(_has_key(obj, k) for k in required):
+        return False
+    props = schema.get("properties", {})
+    for k, spec in props.items():
+        if k not in obj:
+            continue
+        if "enum" in spec and obj[k] not in spec["enum"]:
+            return False
+    return True
+
+
+def _validate_against(obj: Any, schema: Optional[Dict]) -> bool:
+    """流式路径用：对象是否可用于后续解析。"""
+    return _passes_schema(obj, schema)
 
 
 def _try_parse_json(raw: str, schema: Optional[Dict]) -> Optional[Dict]:
@@ -188,17 +282,8 @@ def _try_parse_json(raw: str, schema: Optional[Dict]) -> Optional[Dict]:
         obj = json.loads(m.group())
     except Exception:
         return None
-    if schema is None:
-        return obj
-    required = schema.get("required", [])
-    if not all(_has_key(obj, k) for k in required):
+    if not _passes_schema(obj, schema):
         return None
-    props = schema.get("properties", {})
-    for k, spec in props.items():
-        if k not in obj:
-            continue
-        if "enum" in spec and obj[k] not in spec["enum"]:
-            return None
     return obj
 
 
