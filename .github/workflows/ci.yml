@@ -72,3 +72,11 @@ jobs:
       # 棘轮：except Exception 只能减少不能增加。清理一处后跑 --update 下调基线。
       - name: 异常处理棘轮
         run: python scripts/check_except_baseline.py
+
+      # 模板里写一个 config 里没有的键，用户配了也静默无效。
+      # 闸门要 import infra.config，lint job 之前只装 ruff，这里补上它需要的两个包。
+      - name: Install config deps
+        run: pip install "pydantic>=2.0,<3.0.0" "pydantic-settings>=2.0,<3.0.0"
+
+      - name: 配置模板一致性（.env.example 的键必须在 config 里存在）
+        run: python scripts/check_env_example.py
