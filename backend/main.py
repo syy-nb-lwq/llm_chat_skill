@@ -8,13 +8,14 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from backend.origin_guard import allowed_origins, origin_allowed
 from backend.session import sessions
 from backend.websocket_handler import endpoint, register_handlers
 from infra.auth import require_auth
@@ -34,16 +35,32 @@ logger = get_logger()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
     # 本地单用户没有 cookie/token 鉴权，用不到凭证模式；
     # `allow_origins=["*"]` 与 `allow_credentials=True` 本身也是无效组合，
     # 浏览器会直接拒绝带凭证的响应。
+    # origin 白名单见 backend/origin_guard.py（局域网访问要把自己前端的
+    # 地址写进 CORS_ALLOWED_ORIGINS）。
+    allow_origins=allowed_origins(),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-endpoint.register_route(app, "/pubsub")
+
+@app.websocket("/pubsub")
+async def pubsub_route(websocket: WebSocket):
+    """自己挂 /pubsub：握手前校验 Origin，再交给 PubSubEndpoint 的主循环。
+
+    不用 `endpoint.register_route()` 是因为它直接进 main_loop，没有拦截点。
+    `main_loop` 内部会 `accept()`，所以这里先 `close(1008)` 就能拒绝握手
+    （TestClient 表现为 `websocket_connect` 抛 WebSocketDisconnect，已实测）。
+    """
+    origin = websocket.headers.get("origin")
+    if not origin_allowed(origin):
+        logger.warning("ws", f"拒绝来源 {origin} 的 WebSocket 握手")
+        await websocket.close(code=1008)
+        return
+    await endpoint.main_loop(websocket)
 
 
 class FeatureFlagUpdate(BaseModel):

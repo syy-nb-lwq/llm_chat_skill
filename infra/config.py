@@ -38,6 +38,14 @@ class Config(BaseSettings):
     session_ttl_s: int = Field(3600, ge=60)
     # 每轮分阶段耗时落盘(memory/audit/traces.jsonl),用于定位"为什么慢"
     trace_enabled: bool = Field(True, description="Record per-turn stage latency")
+    # 浏览器来源白名单（CORS 与 WebSocket 握手共用一份判据）。
+    # 逗号分隔；`*` = 不限制（等于把 agent 对所有网页敞开，不建议）。
+    # 局域网访问要把前端实际地址写进来，例如 http://192.168.1.10:3000
+    cors_allowed_origins: str = Field(
+        "http://localhost:3000,http://127.0.0.1:3000,"
+        "http://localhost:5173,http://127.0.0.1:5173",
+        description="允许访问后端的浏览器 origin（逗号分隔，* = 不限制）",
+    )
 
     # Logging
     log_level: str = Field("INFO")
