@@ -314,17 +314,68 @@ def check_code(code: str) -> List[Finding]:
                     )
                 )
 
-            # getattr/setattr 只在裸调用时提醒(减少误报)
+            # getattr/setattr：静态看不到最终目标，按"能不能证明安全"处理
             if isinstance(node.func, ast.Name) and dotted in ("getattr", "setattr"):
-                findings.append(
-                    Finding(
-                        Severity.WARN,
-                        "getattr_bypass",
-                        f"不建议调用 {dotted}()(第 {lineno} 行):"
-                        f"常用它绕过静态检查",
-                        lineno,
-                    )
+                owner = _dotted_name(node.args[0]) if node.args else ""
+                owner_root = owner.split(".")[0] if owner else ""
+                target = node.args[1] if len(node.args) > 1 else None
+                attr_name = (
+                    target.value
+                    if isinstance(target, ast.Constant) and isinstance(target.value, str)
+                    else None
                 )
+                if attr_name is None and owner_root in DANGEROUS_ATTR_OWNERS:
+                    # 危险模块 + 属性名不是字面量（拼接/变量）→ 静态无法判断，拦
+                    findings.append(
+                        Finding(
+                            Severity.BLOCK,
+                            "dynamic_attr_access",
+                            f"禁止对 {owner_root} 用 {dotted}() 且属性名不是字面量"
+                            f"(第 {lineno} 行):拼接出来的属性名能绕开静态检查",
+                            lineno,
+                        )
+                    )
+                elif attr_name is not None and attr_name.lower() in DANGEROUS_ATTR_NAMES:
+                    findings.append(
+                        Finding(
+                            Severity.BLOCK,
+                            "dangerous_attr_access",
+                            f"禁止 {dotted}(..., {attr_name!r})(第 {lineno} 行):"
+                            f"它是动态执行 / 命令执行的入口",
+                            lineno,
+                        )
+                    )
+                else:
+                    findings.append(
+                        Finding(
+                            Severity.WARN,
+                            "getattr_bypass",
+                            f"不建议调用 {dotted}()(第 {lineno} 行):"
+                            f"常用它绕过静态检查",
+                            lineno,
+                        )
+                    )
+
+        # --- __dict__ 下标取危险属性（builtins.__dict__["__import__"]）---
+        if isinstance(node, ast.Subscript):
+            owner = _dotted_name(node.value)
+            if owner.endswith("__dict__"):
+                key = node.slice
+                name = (
+                    key.value
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str)
+                    else None
+                )
+                if name is None or name.lower() in DANGEROUS_ATTR_NAMES:
+                    findings.append(
+                        Finding(
+                            Severity.BLOCK,
+                            "dangerous_dict_access",
+                            f"禁止从 {owner} 用下标取属性(第 {lineno} 行):"
+                            f"能绕开 getattr 检查拿到动态执行入口",
+                            lineno,
+                        )
+                    )
 
     return findings
 
@@ -368,6 +419,23 @@ DANGEROUS_QUALIFIED_CALLS = {
     "os.startfile",
     "ctypes.CDLL",
     "ctypes.cdll",
+}
+
+#: 通过 getattr/setattr 间接取到的危险属性名（大小写不敏感匹配）。
+#: 只列"能执行命令 / 动态执行代码 / 起子进程"的入口 —— 数据处理常用的
+#: `getattr(row, col)` 不受影响（见 DANGEROUS_ATTR_OWNERS 的窄化规则）。
+DANGEROUS_ATTR_NAMES: Set[str] = {
+    "eval", "exec", "compile", "__import__", "import_module",
+    "system", "popen", "startfile",
+    "execv", "execve", "execl", "execle", "execlp", "execvp",
+    "spawnl", "spawnv", "spawnve", "posix_spawn", "posix_spawnp",
+    "fork", "forkpty", "CDLL", "cdll",
+}
+
+#: 属性名**不是字面量**时，只有第一参数是这些模块/对象才拦。
+#: 窄化是为了不误伤 `getattr(obj, dynamic_name)` 这类正常写法。
+DANGEROUS_ATTR_OWNERS: Set[str] = {
+    "os", "sys", "builtins", "importlib", "ctypes", "subprocess", "shutil", "pty",
 }
 
 

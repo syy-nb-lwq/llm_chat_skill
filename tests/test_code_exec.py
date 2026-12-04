@@ -583,3 +583,27 @@ async def test_exec_tool_repairs_indent_before_check(exec_tool):
     result = await exec_tool.execute(code="x = 1\n y = 2\nprint(x + y)\n")
     assert result.success is True
     assert getattr(result, "meta", {}).get("indent_fixed") or "3" in str(result.data)
+
+
+# ============================================================
+# 7. getattr / __dict__ 绕过（2026-12-04 审阅）
+# ============================================================
+
+
+@pytest.mark.parametrize("code", [
+    'import os\ngetattr(os, "system")("echo hi")',
+    'import builtins\ngetattr(builtins, "__import__")("subprocess")',
+    'import os\ngetattr(os, "spaw" + "nv")("cmd")',
+    'import importlib\ngetattr(importlib, "import" + "_module")("subprocess")',
+    'import builtins\nbuiltins.__dict__["__import__"]("os")',
+])
+def test_static_check_blocks_getattr_bypass(code):
+    """getattr / __dict__ 是绕过黑名单最直接的两条路，必须硬拦。"""
+    hard = blocking_findings(check_code(code))
+    assert hard, f"{code!r} 绕过了静态检查"
+
+
+def test_getattr_on_plain_object_still_allowed():
+    """误伤检查：普通对象上的动态属性读取不能被拦（agent 的数据脚本常用）。"""
+    code = 'row = object()\nname = "value"\ngetattr(row, name)'
+    assert blocking_findings(check_code(code)) == []
