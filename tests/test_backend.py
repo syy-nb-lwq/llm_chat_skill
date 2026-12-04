@@ -210,6 +210,57 @@ def test_approve_patch_persists_skill_method(client, tmp_path, monkeypatch):
         memory_mod._memory_store = original_memory_store
 
 
+def test_approve_patch_twice_returns_conflict(client, tmp_path, monkeypatch):
+    """同一个补丁批准两次：第二次必须 409，不能再产一个技能版本。"""
+    import core.memory as memory_mod
+    import skills.manager as mgr
+    from core.memory import MemoryStore, SkillPatch
+
+    original_store = mgr._store
+    original_memory_store = memory_mod._memory_store
+
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir(parents=True)
+    (skills_dir / "demo@1.0.0.yaml").write_text(
+        "name: demo\nversion: 1.0.0\ncapability: a\n"
+        "method: old\npatterns: [demo]\nsteps: []\n",
+        encoding="utf-8",
+    )
+    memory_store = MemoryStore(base_path=tmp_path / "memory")
+    memory_store.add_pending_patch(
+        SkillPatch(
+            id="patch_twice",
+            trace_id="t1",
+            timestamp="2026-12-04T10:00:00",
+            target_skill="demo",
+            patch_type="improve_skill",
+            diagnosis="d",
+            suggestion={
+                "type": "improve_skill",
+                "target_skill": "demo",
+                "method": "new",
+            },
+            confidence=0.9,
+            status="pending",
+        )
+    )
+
+    mgr.reset_skill_store()
+    mgr._store = mgr.SkillStore(str(skills_dir))
+    monkeypatch.setattr(memory_mod, "_memory_store", memory_store)
+    monkeypatch.setattr("backend.main.config.self_evolution_enabled", True)
+    try:
+        first = client.post("/api/patches/patch_twice/approve")
+        assert first.status_code == 200
+        second = client.post("/api/patches/patch_twice/approve")
+        assert second.status_code == 409
+        versions = sorted(p.name for p in skills_dir.glob("demo@*.yaml"))
+        assert versions == ["demo@1.0.0.yaml", "demo@1.0.1.yaml"], versions
+    finally:
+        mgr._store = original_store
+        memory_mod._memory_store = original_memory_store
+
+
 def test_startup_fails_fast_on_invalid_config(monkeypatch):
     from backend.main import app
     from infra.config import ConfigError

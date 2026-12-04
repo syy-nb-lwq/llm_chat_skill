@@ -919,9 +919,19 @@ async def list_patches():
     }
 
 
+#: 补丁审批串行闸门：版本号分配与写盘不能并发（见 skills/manager.py 的 _write_lock）
+_patch_approve_lock = asyncio.Lock()
+
+
 @app.post("/api/patches/{patch_id}/approve")
 @require_auth
 async def approve_patch(patch_id: str):
+    """人工审批补丁：串行 + 幂等（已决定的补丁返回 409）。"""
+    async with _patch_approve_lock:
+        return await _approve_patch_impl(patch_id)
+
+
+async def _approve_patch_impl(patch_id: str):
     """人工审批补丁(M3-04:审批前跑新旧样例校验,不再盲目写盘)。"""
     from core.memory import get_memory_store
     from core.result_validator import ResultValidator
@@ -936,6 +946,11 @@ async def approve_patch(patch_id: str):
     patch = store.get_patch(patch_id)
     if patch is None:
         raise HTTPException(status_code=404, detail=f"patch not found: {patch_id}")
+
+    if getattr(patch, "status", "") in ("approved", "rejected"):
+        raise HTTPException(
+            status_code=409, detail=f"patch already {patch.status}: {patch_id}"
+        )
 
     suggestion = patch.suggestion or {}
     target_skill = suggestion.get("target_skill") or patch.target_skill

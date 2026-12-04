@@ -1,4 +1,5 @@
 """Skill storage facade backed by loader + registry."""
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -47,6 +48,9 @@ class SkillStore:
         self.path = base
         self.base_path = base
         self.path.mkdir(parents=True, exist_ok=True)
+        # 版本号分配 + 写文件 + 降级旧版本必须是一个临界区：
+        # 并发调用（审批接口 / CLI）会算出同一个新版本号互相覆盖。
+        self._write_lock = threading.RLock()
         self.logger = get_logger()
         self._loader = SkillLoader(base, extra_dirs=extras)
         self._registry = SkillRegistry()
@@ -68,7 +72,16 @@ class SkillStore:
         return skill.id
 
     def persist(self, skill: Skill) -> Optional[Path]:
-        """把技能写到磁盘并切 active —— **落盘的唯一入口**。
+        """把技能写到磁盘并切 active —— **落盘的唯一入口**（串行加锁）。
+
+        锁的理由：版本号分配 + 写文件 + 降级旧版本必须是一个临界区，
+        并发调用（审批接口 / CLI）会算出同一个新版本号互相覆盖。
+        """
+        with self._write_lock:
+            return self._persist_unlocked(skill)
+
+    def _persist_unlocked(self, skill: Skill) -> Optional[Path]:
+        """`persist()` 的无锁实现 —— 只应由持锁的调用方使用。
 
         为什么单独抽出来：`add()` 只动内存索引，进程一重启技能就没了。
         `approve_draft()` 原先直接调 `add()`，于是出现「批准了、界面也有了、
@@ -215,7 +228,18 @@ class SkillStore:
         *,
         version: Optional[str] = None,
     ) -> List[str]:
-        """更新技能 —— 生成新版本并切 active,旧版本保留(M3-04)。
+        """更新技能 —— 生成新版本并切 active,旧版本保留(M3-04)。串行加锁。"""
+        with self._write_lock:
+            return self._update_skill_unlocked(skill_name, updates, version=version)
+
+    def _update_skill_unlocked(
+        self,
+        skill_name: str,
+        updates: Dict[str, object],
+        *,
+        version: Optional[str] = None,
+    ) -> List[str]:
+        """`update_skill()` 的无锁实现 —— 只应由持锁的调用方使用。
 
         与旧行为(原地改写 YAML)的区别:
         - 审批补丁后不再覆盖已有文件,历史版本仍可查看/回滚
