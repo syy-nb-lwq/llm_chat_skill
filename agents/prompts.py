@@ -59,6 +59,24 @@ def health_block() -> str:
         return ""
 
 
+def facts_block() -> str:
+    """本会话已配置的外部接口（base_url / 模型 / 密钥文件位置）。
+
+    实机踩过：用户给了接口地址和 key，历史一被裁剪 agent 就"忘了"，
+    又要一遍（2026-12-04）。这里让它从磁盘上的会话账本里读回来。
+    """
+    try:
+        from core.exec_context import get_exec_context
+        from core.session_facts import build_facts_block
+
+        session_id = get_exec_context().session_id
+        if not session_id:
+            return ""
+        return build_facts_block(session_id)
+    except Exception:
+        return ""
+
+
 def build_plan_schema(tools: List[str]) -> Dict:
     """规划 schema —— 工具枚举从 ToolHub 动态生成。
 
@@ -200,6 +218,7 @@ def build_plan_tail(
     skill_detail: str = "",
     workspace: str = "",
     health: str = "",
+    facts: str = "",
 ) -> str:
     """易变块 —— 追加在 **user prompt 末尾**，不进 system。
 
@@ -207,13 +226,15 @@ def build_plan_tail(
     每轮白付 3s 左右的 prefill（见模块 docstring）。
     放在输入末尾时，前面"规则 + 工具 + 目录 + 历史"仍然能命中缓存。
 
-    顺序按"对决策的影响"排：方法详情 > 手上有什么 > 哪个工具在坏。
+    顺序按"对决策的影响"排：方法详情 > 手上有什么 > 本会话已配好的接口 > 哪个工具在坏。
     """
     parts: List[str] = []
     if skill_detail.strip():
         parts.append("## 与本次任务相关的技能详情（按方法执行）\n" + skill_detail.strip())
     if workspace.strip():
         parts.append(workspace.strip())
+    if facts.strip():
+        parts.append(facts.strip())
     if health.strip():
         parts.append(health.strip())
     if not parts:

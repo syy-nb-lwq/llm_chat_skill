@@ -21,6 +21,7 @@ from agents.prompts import (
     build_plan_schema,
     build_plan_system_prompt,
     build_plan_tail,
+    facts_block,
     health_block,
     workspace_block,
 )
@@ -145,6 +146,7 @@ class ManagerPlanningMixin:
             skill_detail=detail,
             workspace=workspace_block(),
             health=health_block(),
+            facts=facts_block(),
         )
 
     async def _llm_plan(

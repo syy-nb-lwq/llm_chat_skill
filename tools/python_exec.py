@@ -577,6 +577,23 @@ class PythonExecTool(Tool):
 
     # ===== 执行 =====
 
+    def _record_facts(self, code: str) -> None:
+        """把这一轮用到的接口地址/模型记进会话事实账本。
+
+        记账失败绝不能影响执行 —— 整个 try/except 吞掉。
+        """
+        if not code:
+            return
+        try:
+            from core.exec_context import get_exec_context
+            from core.session_facts import record_from_code
+
+            session_id = get_exec_context().session_id
+            if session_id:
+                record_from_code(code, session_id)
+        except Exception:
+            return
+
     async def execute(self, **kwargs) -> ToolResult:
         code = kwargs.get("code") or ""
         script_path = str(kwargs.get("script_path") or "").strip()
@@ -615,6 +632,13 @@ class PythonExecTool(Tool):
             code, indent_fixes = try_repair_indentation(code)
             if indent_fixes:
                 self.logger.info("PythonExec", f"缩进自动修复: {indent_fixes}")
+
+        # --- 记一笔"本会话用到的接口" ---
+        #
+        # 为什么：接口地址与模型名如果只活在对话历史里，历史一被裁剪
+        # agent 就会失忆重问（2026-12-04 实机：给了 base_url + key，
+        # 下一轮又说"需要你提供 base_url"）。事实落到磁盘，随提示词注入。
+        self._record_facts(code)
 
         # --- 静态检查 ---
         #
