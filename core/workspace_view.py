@@ -34,6 +34,8 @@ agent 的"我有什么"完全依赖**对话历史**。而上下文只恢复最�
 """
 from __future__ import annotations
 
+import re
+import time
 from pathlib import Path
 from typing import List
 from core.exception_policy import downgrade
@@ -67,6 +69,48 @@ def _human_size(n: float) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024.0
     return f"{n:.1f} GB"
+
+
+def _format_age(mtime: float, now: float) -> str:
+    """把 mtime 说成"多久之前"。
+
+    为什么必须有它：清单按 mtime 排序，标题却写着"最近修改的前 N 个"，
+    而清单本身不带时间 —— 模型看到一份三周前的 mp4 会当成刚生成的
+    （2026-12-04 实机：agent 把 11-18 的旧片当成本次"成片"交付）。
+
+    档位固定成"刚刚 / N 分钟前 / N 小时前 / N 天前"：既够判断新旧，
+    又不会变成"16 天 3 小时前"这种长串把提示词预算吃掉。
+    """
+    delta = max(0.0, now - mtime)
+    if delta < 60:
+        return "刚刚"
+    if delta < 3600:
+        return f"{int(delta // 60)} 分钟前"
+    if delta < 86400:
+        return f"{int(delta // 3600)} 小时前"
+    return f"{int(delta // 86400)} 天前"
+
+
+def _session_start_time() -> float:
+    """本次会话的开始时间（秒）。拿不到就返回 0.0。
+
+    会话 id 形如 ``s-<毫秒时间戳>-<随机后缀>``（`infra/auth.gen_session_id`），
+    时间戳就是会话的诞生时间。用它判断"这个文件是不是本次会话产生的"——
+    比"看路径像不像产物"可靠，也不依赖任何额外的登记机制。
+
+    返回 0.0 表示**没有会话上下文**（例如单测直接调）：此时一个 ★ 都不标，
+    错标比不标更危险。
+    """
+    try:
+        from core.exec_context import get_exec_context
+
+        session_id = get_exec_context().session_id or ""
+    except Exception:
+        return 0.0
+    match = re.match(r"^s-(\d{10,})-", session_id)
+    if not match:
+        return 0.0
+    return int(match.group(1)) / 1000.0
 
 
 def _mcp_dirs() -> List[Path]:
@@ -188,9 +232,16 @@ def build_workspace_block(
     total = len(files)
     files.sort(key=lambda x: -x[0])
 
-    lines = [f"- {shown} ({_human_size(size)})" for _m, size, shown in files[:max_entries]]
+    now = time.time()
+    session_start = _session_start_time()
+    lines = []
+    for mtime, size, shown in files[:max_entries]:
+        age = _format_age(mtime, now)
+        # ★ = 本次会话开始后产生的文件。模型据此区分"我刚做的"和"历史遗留"
+        mark = "★ " if session_start > 0 and mtime >= session_start else ""
+        lines.append(f"- {mark}{shown} ({_human_size(size)}, {age})")
 
-    header = f"## 你能访问的文件（最近修改的前 {min(total, max_entries)} 个"
+    header = f"## 你能访问的文件（按修改时间排序，前 {min(total, max_entries)} 个"
     if total > max_entries:
         header += f"，共扫到 {total} 个"
     header += "）"
@@ -201,6 +252,8 @@ def build_workspace_block(
         "PDF/Word/Excel 用 `read_document`。"
         "找文件先看上面这份清单，不要凭印象猜路径。"
         "清单里没有的，才需要新建。"
+        "\n\n**只有 ★ 标记的是本次会话产生的文件**；其余是历史遗留，"
+        "不要当成本轮产物交出去。"
     )
 
     block = header + "\n" + "\n".join(lines) + tail
