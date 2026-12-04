@@ -290,3 +290,35 @@ class TestIntegration:
         m2 = get_semantic_memory()
         # 可能返回 None 因为没有启用
         # assert m1 is m2
+
+
+def test_soft_delete_removes_fts_row(tmp_path):
+    """软删除后 FTS 里不能残留这一行（否则索引随时间膨胀）。"""
+    from core.memory_db import MemoryDB
+
+    db = MemoryDB(db_path=tmp_path / "memory.db")
+    entry = db.add(type="context", content="用户偏好：回答要简短")
+    assert db.soft_delete(entry.id) is True
+
+    conn = db._connect()
+    try:
+        left = conn.execute(
+            "SELECT COUNT(*) FROM memories_fts WHERE id = ?", (entry.id,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert left == 0, "FTS 索引里还留着已删除的行"
+
+
+def test_soft_delete_does_not_use_second_connection(tmp_path, monkeypatch):
+    """主表标记与 FTS 摘除必须同一事务：不能再走 _remove_from_fts 的第二条连接。"""
+    from core.memory_db import MemoryDB
+
+    db = MemoryDB(db_path=tmp_path / "memory.db")
+    entry = db.add(type="context", content="会被同一事务清掉的一条")
+
+    def boom(_id):
+        raise AssertionError("soft_delete 仍在用第二条连接清 FTS")
+
+    monkeypatch.setattr(db, "_remove_from_fts", boom)
+    assert db.soft_delete(entry.id) is True

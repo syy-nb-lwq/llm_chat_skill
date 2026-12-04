@@ -712,18 +712,29 @@ class MemoryDB:
         """软删除:标记 deleted + **同步摘掉全文索引**
 
         只删主表不删索引的话,被"忘掉"的记忆仍会被检索召回(docs/13 §2.9)。
+
+        主表标记与 FTS 摘除放在**同一事务**里：原来是先 commit 主表、再用另一条
+        连接清 FTS（清失败只 warning），会留下孤儿索引行并缓慢膨胀
+        （2026-12-04 审阅）。检索侧有 `status = 'active'` 过滤所以不会误召回，
+        但索引与主表必须保持一致。
         """
         conn = self._connect()
         cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE memories SET status = 'deleted', updated_at = ? WHERE id = ?",
-            (datetime.now().isoformat(), id),
-        )
-        conn.commit()
-        success = cursor.rowcount > 0
-        conn.close()
-        if success:
-            self._remove_from_fts(id)
+        try:
+            cursor.execute(
+                "UPDATE memories SET status = 'deleted', updated_at = ? WHERE id = ?",
+                (datetime.now().isoformat(), id),
+            )
+            success = cursor.rowcount > 0
+            if success:
+                cursor.execute("DELETE FROM memories_fts WHERE id = ?", (id,))
+            conn.commit()
+        except sqlite3.OperationalError as exc:
+            conn.rollback()
+            self.logger.warning("MemoryDB", f"软删除失败,已回滚({exc}): {id}")
+            return False
+        finally:
+            conn.close()
         return success
 
     def _remove_from_fts(self, id: str) -> None:
