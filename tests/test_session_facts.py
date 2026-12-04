@@ -136,11 +136,11 @@ def test_recovered_facts_never_include_the_key():
 
     msgs = [
         type("M", (), {"role": "user", "content": (
-            "http://1.2.3.4:9000/ sk-nPtzEBDDuXvFPRHFzvfAMKp4XwpzsArNGljBwRxsepHgyWUt"
+            "http://1.2.3.4:9000/ sk-EXAMPLEKEY0123456789"
         )})(),
     ]
     facts = facts_from_messages(msgs)
-    assert "sk-nPtz" not in json.dumps(facts, ensure_ascii=False)
+    assert "sk-EXAMPLEKEY" not in json.dumps(facts, ensure_ascii=False)
 
 
 def test_ledger_facts_win_over_message_facts():

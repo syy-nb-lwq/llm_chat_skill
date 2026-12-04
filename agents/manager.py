@@ -152,36 +152,9 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
             return decided
 
         # ===== 「确认上一轮方案」短路(0 次 LLM) =====
-        #
-        # 实机事故(2026-12-04 15:54/15:56)：用户说"好的""按你说的来"，
-        # L1 判成 chitchat → 0 个工具 → agent 又问一遍、或干脆描述了
-        # 一次根本没发生的执行。系统里原本没有"确认"这个概念。
-        #
-        # 前提：上一轮确实留了个待确认方案（否则"好的"只是一句客套，
-        # 不能劫持成执行指令）。
-        pending = pending_action_from_context(context)
-        if pending and confirm_resumes_pending(user_input, pending):
-            from infra.config import get_confirm_resume_enabled
-
-            if not get_confirm_resume_enabled():
-                self.logger.info("Manager", "确认即执行已关闭，按原路径处理")
-            else:
-                self.logger.info(
-                    "Manager",
-                    "识别到确认短语，按上一轮方案继续执行（不再走 chitchat 直答）",
-                )
-                plan = await self._llm_plan(
-                    user_input,
-                    context,
-                    intent_hint=None,
-                    constraint_block=confirm_constraint_block(pending),
-                    **shared,
-                )
-                if plan is not None:
-                    return await self._ensure_verified(
-                        plan, user_input, context, intent_hint=None, **shared
-                    )
-                return self._fallback_plan(None)
+        resumed = await self._plan_confirm_resume(user_input, context, shared)
+        if resumed is not None:
+            return resumed
 
         # ===== L1 判别层(一次 LLM 调用,闭集分类) =====
         decision, decided = await self._l1_plan(user_input, context)
@@ -201,6 +174,51 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
 
         # 规划也没产出 → 兜底
         return self._fallback_plan(decision)
+
+    async def _plan_confirm_resume(
+        self,
+        user_input: str,
+        context: Optional[Context],
+        shared: Dict[str, Any],
+    ) -> Optional[PlanResult]:
+        """「确认上一轮方案」的短路路径。返回 None = 这一轮不是确认轮。
+
+        ## 为什么要有这条
+
+        实机事故（2026-12-04 15:54 / 15:56）：用户说"好的""按你说的来"，
+        L1 判成 `chitchat` → **0 个工具** → agent 又问一遍、或干脆描述了
+        一次根本没发生的执行。系统里原本没有"确认"这个概念。
+
+        ## 前提（两道，缺一不可）
+
+        1. 上一轮确实留了个待确认方案 —— 否则"好的"只是一句客套，
+           劫持成执行指令是更糟的事；
+        2. 开关 `CONFIRM_RESUME_ENABLED` 开着（万一误判，一键退回原行为）。
+        """
+        pending = pending_action_from_context(context)
+        if not pending or not confirm_resumes_pending(user_input, pending):
+            return None
+        from infra.config import get_confirm_resume_enabled
+
+        if not get_confirm_resume_enabled():
+            self.logger.info("Manager", "确认即执行已关闭，按原路径处理")
+            return None
+        self.logger.info(
+            "Manager",
+            "识别到确认短语，按上一轮方案继续执行（不再走 chitchat 直答）",
+        )
+        plan = await self._llm_plan(
+            user_input,
+            context,
+            intent_hint=None,
+            constraint_block=confirm_constraint_block(pending),
+            **shared,
+        )
+        if plan is None:
+            return self._fallback_plan(None)
+        return await self._ensure_verified(
+            plan, user_input, context, intent_hint=None, **shared
+        )
 
     async def _ensure_verified(
         self,
