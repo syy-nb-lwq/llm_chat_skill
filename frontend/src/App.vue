@@ -98,6 +98,10 @@ export default {
       turns: [],
       currentTurn: null,
       pendingIndex: -1,
+      // 本轮是否已发出、还没收尾。**不能只靠 pendingIndex**：
+      // onSend 会把它置 -1，首个 message_delta 到达前（意图判别 + 规划，
+      // 几秒到几十秒）busy 是 false —— 这时切会话，旧轮的 delta 会灌进新会话。
+      turnInFlight: false,
       loading: false,
       recentLearned: null,
       // 会话列表：库里有什么就显示什么（新→旧）
@@ -109,9 +113,9 @@ export default {
     }
   },
   computed: {
-    /** 有一轮回答正在流式输出（pendingIndex 指向那条空助手气泡） */
+    /** 有一轮回答正在流式输出（pendingIndex 指向那条空助手气泡），或已发出还没收尾 */
     busy() {
-      return this.pendingIndex >= 0
+      return this.turnInFlight || this.pendingIndex >= 0
     },
   },
   mounted() {
@@ -178,7 +182,11 @@ export default {
         this.loadHistory()
         this.loadSessions()
       })
-      wsService.on(EV.DISCONNECTED, () => { this.isConnected = false })
+      wsService.on(EV.DISCONNECTED, () => {
+        this.isConnected = false
+        // 断线后这一轮收不到 final 了，必须放开，否则再也切不了会话
+        this.turnInFlight = false
+      })
 
       // 流转事件
       wsService.on(EV.THINKING, (payload) => this.handleThinking(payload))
@@ -298,6 +306,7 @@ export default {
         this.messages[this.pendingIndex].artifacts = payload.artifacts || []
       }
       this.pendingIndex = -1
+      this.turnInFlight = false
       this.endTurn()
     },
 
@@ -316,6 +325,7 @@ export default {
     handleError(payload) {
       this.messages.push({ role: 'system', content: '错误: ' + (payload.message || '') })
       this.pendingIndex = -1
+      this.turnInFlight = false
       this.endTurn()
     },
 
@@ -350,6 +360,7 @@ export default {
     onSend(text) {
       this.messages.push({ role: 'user', content: text })
       this.pendingIndex = -1
+      this.turnInFlight = true
       this.startTurn('')
       wsService.chat(text)
     },
@@ -376,6 +387,7 @@ export default {
       this.turns = []
       this.currentTurn = null
       this.pendingIndex = -1
+      this.turnInFlight = false
     },
 
     /**
