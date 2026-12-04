@@ -23,6 +23,20 @@ from core.turn_context import TurnContext
 class QuickIntentMixin:
     """快捷意图分流 + 澄清提问。"""
 
+    def _profile_selfquery_block(self, text: str) -> str:
+        """自述型提问（"你记得我什么"）→ 全量画像清单块。
+
+        只在这类问句下返回内容；其它输入一律返回空串，
+        这样闲聊分支的行为与以前完全一致。
+        """
+        try:
+            from core.profile_selfquery import selfquery_block
+
+            return selfquery_block(text, self.mem.long_term)
+        except Exception:
+            # 读不到画像不能影响这轮回答
+            return ""
+
     async def _handle_quick_intents(self, tc: TurnContext) -> Optional[str]:
         """处理不需要跑工具链的四种意图：闲聊 / 教导 / 重试 / 技能管理。
 
@@ -54,8 +68,15 @@ class QuickIntentMixin:
         # 短路直答，那个任务就永远不会执行 —— 等于补了等于没补，还是零证据附和。
         if intent_type == IntentType.CHITCHAT and not plan.tool_tasks:
             emit(EV_THINKING, {"stage": "chitchat", "detail": plan.intent_detail})
+            # 自述型提问（"你记得我什么"）在这里最容易被判成闲聊，
+            # 而 `NO_RECALL_INTENTS` 会把画像召回短路掉 —— 结果模型手上
+            # 什么都没有，只能答"我没记"。所以这一支单独补一份全量清单。
+            answer_input = user_input
+            list_block = self._profile_selfquery_block(user_input)
+            if list_block:
+                answer_input = f"{user_input}\n\n{list_block}"
             ans = await self._stream_answer(
-                user_input, {}, None,
+                answer_input, {}, None,
                 profile_block=profile_block,
                 capability_block=capability_block,
                 goal_note=goal_note,

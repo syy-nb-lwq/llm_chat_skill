@@ -61,6 +61,7 @@ dist/
 .pytest_*.txt
 .pytest_tmp/
 .pytest_cache/
+.tmp_pytest/
 .ruff_cache/
 
 # WorkBuddy 工作记忆：跨会话上下文，只属于本机，不入库

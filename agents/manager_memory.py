@@ -9,6 +9,7 @@ from typing import List
 
 from agents.manager_shared import _has_referential_marker
 from core.exception_policy import downgrade
+from core.profile_selfquery import is_profile_selfquery
 
 
 class ManagerMemoryMixin:
@@ -47,9 +48,18 @@ class ManagerMemoryMixin:
         # 画像**按需召回**：命中才出现，没命中一个字都不加。
         # 常驻块里只有偏好与雷区；事实类（"用户是做短剧的"）走这里 ——
         # 它一旦常驻，问天气都会被扯到短剧上。
-        profile_hints = await self._recall_profile_hints(user_input, intent=intent)
+        #
+        # 例外：**自述型提问**（"你记得我什么"）要的是枚举，不是检索 ——
+        # 这类问句与画像零字面重合，走召回必然是空。改列全量清单，
+        # 并跳过召回，否则同一批条目会被注入两遍（权重被无意放大）。
+        list_block = ""
+        profile_hints: List[str] = []
+        if is_profile_selfquery(user_input):
+            list_block = self._profile_selfquery_block(user_input)
+        else:
+            profile_hints = await self._recall_profile_hints(user_input, intent=intent)
 
-        if not hints and not profile_hints:
+        if not hints and not profile_hints and not list_block:
             return user_input
 
         blocks = [user_input]
@@ -62,7 +72,21 @@ class ManagerMemoryMixin:
                 "[相关画像（只在确实与本轮任务相关时参考，不要主动引申）]:\n"
                 f"{profile_text}"
             )
+        if list_block:
+            blocks.append(list_block)
         return "\n\n".join(blocks)
+
+    def _profile_selfquery_block(self, user_input: str) -> str:
+        """自述型提问 → 全量画像清单；失败返回空（不影响规划）。"""
+        try:
+            from core.memorykit import get_memory
+
+            from core.profile_selfquery import selfquery_block
+
+            return selfquery_block(user_input, get_memory().long_term)
+        except Exception as exc:
+            downgrade(exc, where='agents/manager_memory.py')
+            return ""
 
     async def _recall_profile_hints(
         self, user_input: str, *, intent: str = ""
