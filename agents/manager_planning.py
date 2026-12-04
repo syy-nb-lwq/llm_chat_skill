@@ -24,6 +24,7 @@ from agents.prompts import (
     health_block,
     workspace_block,
 )
+from agents.confirm import clip_head_tail
 from core.context import Context
 from core.exception_policy import downgrade
 from core.llm_judge import IntentDecision
@@ -534,10 +535,16 @@ class ManagerPlanningMixin:
             lines.append(f"本次用户输入: {user_input}")
             return "\n".join(lines)
         lines.append("以下是此前的对话历史(用户/助手),可能与本次任务相关:")
-        for m in prior[-6:]:
+        window = prior[-6:]
+        for idx, m in enumerate(window):
             role = "用户" if m["role"] == "user" else "助手"
             content = (m["content"] or "").strip()
-            if len(content) > 500:
+            # 最近一条助手消息保留**头尾** —— 待确认的方案写在结尾，
+            # 只留头部就等于把方案裁掉了（2026-12-04 实机）。
+            is_last_assistant = idx == len(window) - 1 and m["role"] == "assistant"
+            if is_last_assistant:
+                content = clip_head_tail(content, 500)
+            elif len(content) > 500:
                 content = content[:500] + "..."
             lines.append(f"- {role}: {content}")
         lines.append("")

@@ -62,6 +62,16 @@ class Config(BaseSettings):
     skill_dag_enabled: bool = Field(False)
     self_evolution_enabled: bool = Field(False)
     multi_provider_enabled: bool = Field(False, description="Enable multiple providers")
+    # 「确认上一轮方案」直接进入执行（2026-12-04）。
+    #
+    # 实机事故：用户说"好的""按你说的来"，L1 判成闲聊 → 0 个工具 →
+    # agent 又问一遍、或描述了根本没发生的执行。系统里原本没有"确认"这个概念。
+    #
+    # 只在**上一轮确实留了待确认方案**时才接管，闲聊里的"好的"不受影响；
+    # 万一误判，把这个开关关掉即可退回原行为。
+    confirm_resume_enabled: bool = Field(
+        True, description="Treat short confirmations as 'execute the previous proposal'"
+    )
     # 长期记忆(用户画像):默认开启 —— 记忆分层方案的 P0 接线
     semantic_memory_enabled: bool = Field(True, description="Enable semantic memory")
     soul_enabled: bool = Field(False, description="Enable soul system")
@@ -308,6 +318,11 @@ class Config(BaseSettings):
 
 
 config = Config()
+
+
+def get_confirm_resume_enabled() -> bool:
+    """「确认上一轮方案」直接进入执行（2026-12-04）。"""
+    return bool(getattr(config, "confirm_resume_enabled", True))
 
 
 def get_self_evolution_enabled() -> bool:

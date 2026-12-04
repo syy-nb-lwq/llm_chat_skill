@@ -18,6 +18,11 @@ A4 拆分:共享 ContextVar / 小工具在 `agents/manager_shared.py`,L2 规划�
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.agent_base import BaseAgent
+from agents.confirm import (
+    confirm_constraint_block,
+    confirm_resumes_pending,
+    pending_action_from_context,
+)
 from agents.intents import (
     classify_l1,
     plan_from_label,
@@ -145,6 +150,38 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         decided = self._guard_plan(user_input, context)
         if decided is not None:
             return decided
+
+        # ===== 「确认上一轮方案」短路(0 次 LLM) =====
+        #
+        # 实机事故(2026-12-04 15:54/15:56)：用户说"好的""按你说的来"，
+        # L1 判成 chitchat → 0 个工具 → agent 又问一遍、或干脆描述了
+        # 一次根本没发生的执行。系统里原本没有"确认"这个概念。
+        #
+        # 前提：上一轮确实留了个待确认方案（否则"好的"只是一句客套，
+        # 不能劫持成执行指令）。
+        pending = pending_action_from_context(context)
+        if pending and confirm_resumes_pending(user_input, pending):
+            from infra.config import get_confirm_resume_enabled
+
+            if not get_confirm_resume_enabled():
+                self.logger.info("Manager", "确认即执行已关闭，按原路径处理")
+            else:
+                self.logger.info(
+                    "Manager",
+                    "识别到确认短语，按上一轮方案继续执行（不再走 chitchat 直答）",
+                )
+                plan = await self._llm_plan(
+                    user_input,
+                    context,
+                    intent_hint=None,
+                    constraint_block=confirm_constraint_block(pending),
+                    **shared,
+                )
+                if plan is not None:
+                    return await self._ensure_verified(
+                        plan, user_input, context, intent_hint=None, **shared
+                    )
+                return self._fallback_plan(None)
 
         # ===== L1 判别层(一次 LLM 调用,闭集分类) =====
         decision, decided = await self._l1_plan(user_input, context)

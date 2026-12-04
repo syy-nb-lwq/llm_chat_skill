@@ -3,6 +3,7 @@ from typing import Dict, List, Optional, AsyncIterator
 
 from core.agent_base import BaseAgent
 from core.context import Context
+from agents.confirm import clip_head_tail
 from skills.manager import Skill
 from tools.base import ToolResult
 
@@ -209,10 +210,17 @@ class OrchestratorAgent(BaseAgent):
         ]
         if prior:
             lines.append("【对话历史】")
-            for m in prior[-6:]:
+            for idx, m in enumerate(prior[-6:]):
                 role = "用户" if m["role"] == "user" else "助手"
                 content = (m["content"] or "").strip()
-                if len(content) > 400:
+                # 最近一条助手消息保留**头尾**：待确认的方案几乎总是写在结尾，
+                # 只留头部就等于把方案裁掉了（2026-12-04 实机）。
+                is_last_assistant = (
+                    idx == len(prior[-6:]) - 1 and m["role"] == "assistant"
+                )
+                if is_last_assistant:
+                    content = clip_head_tail(content, 400)
+                elif len(content) > 400:
                     content = content[:400] + "..."
                 lines.append(f"- {role}: {content}")
         return "\n".join(lines).strip()
