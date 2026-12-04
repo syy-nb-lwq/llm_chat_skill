@@ -309,3 +309,31 @@ async def test_coalescer_has_time_based_flush(fake_push):
     time.sleep(0.08)
     await b.send("message_delta", {"delta": "b"})
     assert len(fake_push) == 1, "超过时间间隔后应该推出去"
+
+
+def test_list_artifacts_survives_stat_failure(artifact_client, monkeypatch):
+    """某个条目 stat 失败时，列表接口不能 500（改前会在排序 key 的 stat() 上炸）。
+
+    用 monkeypatch 造失败而不是造断链软链：软链在 Windows 上要管理员/开发者模式，
+    测试会变成 skip，等于没测。
+    """
+    from pathlib import Path
+
+    c, ws = artifact_client
+    (ws / "good.txt").write_text("ok", encoding="utf-8")
+    (ws / "flaky.txt").write_text("x", encoding="utf-8")
+
+    real_stat = Path.stat
+
+    def flaky_stat(self, *args, **kwargs):
+        if self.name == "flaky.txt":
+            raise OSError("simulated stat failure")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky_stat)
+
+    resp = c.get("/api/artifacts")
+    assert resp.status_code == 200
+    names = [item["name"] for item in resp.json()["artifacts"]]
+    assert "good.txt" in names
+    assert "flaky.txt" not in names

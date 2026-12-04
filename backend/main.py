@@ -21,7 +21,6 @@ from backend.websocket_handler import endpoint, register_handlers
 from infra.auth import require_auth
 from infra.config import ConfigError, config
 from infra.logger import get_logger
-from core.exception_policy import downgrade
 from core.workspace_paths import (
     ERR_RESERVED,
     WorkspacePathError,
@@ -1160,25 +1159,29 @@ async def list_artifacts(request: Request, limit: int = 200):
     if not root.exists():
         return {"artifacts": [], "count": 0}
 
-    items = []
-    for path in sorted(root.rglob("*"), key=lambda p: p.stat().st_mtime, reverse=True):
-        if not path.is_file():
-            continue
-        # `_run` 是 python_exec 的**常驻执行目录**(相对路径要跨调用有效)，
-        # 里面的文件会作为产物复制到根目录。列出来会跟根目录重复，所以跳过。
+    # 先筛再排序：**每个条目都可能 stat 失败**（断链软链、并发删除、
+    # 权限不足），放在排序的 key 里会让整个列表 500（2026-12-04 审阅）。
+    candidates = []
+    for path in root.rglob("*"):
         try:
+            if not path.is_file():
+                continue
+            # `_run` 是 python_exec 的**常驻执行目录**(相对路径要跨调用有效)，
+            # 里面的文件会作为产物复制到根目录。列出来会跟根目录重复，所以跳过。
             if "_run" in path.relative_to(root).parts:
                 continue
-        except Exception as exc:
-            downgrade(exc, where='backend/main.py')
-        # 软链指向工作区外的不列 —— 列出来点开就是 400，
-        # 「列表里有、下载不了」比不列更让人困惑。
-        if not within(path, root):
-            continue
-        try:
+            # 软链指向工作区外的不列 —— 列出来点开就是 400，
+            # 「列表里有、下载不了」比不列更让人困惑。
+            if not within(path, root):
+                continue
             stat = path.stat()
-        except OSError:
+        except (OSError, ValueError) as exc:
+            logger.warning("artifacts", f"跳过无法读取的条目 {path}: {exc}")
             continue
+        candidates.append((stat.st_mtime, path, stat))
+
+    items = []
+    for _, path, stat in sorted(candidates, key=lambda t: t[0], reverse=True):
         rel = str(path.relative_to(root)).replace("\\", "/")
         items.append({
             "name": path.name,
