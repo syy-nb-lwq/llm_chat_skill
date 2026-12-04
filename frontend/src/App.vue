@@ -110,6 +110,8 @@ export default {
       // 当前会话 id。**必须放在 data 里**，不能算成 computed ——
       // wsService.session 是普通对象，改了不会触发 Vue 重新渲染
       activeSessionId: '',
+      // 所有通过 _on 注册的 [event, handler]，卸载时统一 off
+      _wsHandlers: [],
     }
   },
   computed: {
@@ -123,11 +125,18 @@ export default {
     this.loadData()
   },
   beforeUnmount() {
-    wsService.off(EV.CONNECTED, this.handleConnected)
-    wsService.off(EV.DISCONNECTED, this.handleDisconnected)
-    wsService.off(EV.SKILL_LEARNED, this.handleSkillLearned)
+    // 原来只注销 3 个（而且注册用的是匿名箭头，off 根本对不上）——
+    // 现在所有监听都经 _on 登记，卸载时统一摘掉。
+    this._wsHandlers.forEach(([event, handler]) => wsService.off(event, handler))
+    this._wsHandlers.length = 0
   },
   methods: {
+    /** 注册一个 ws 事件监听并登记，卸载时统一 off。 */
+    _on(event, handler) {
+      wsService.on(event, handler)
+      this._wsHandlers.push([event, handler])
+    },
+
     async loadData() {
       this.loading = true
       try {
@@ -170,7 +179,7 @@ export default {
     },
 
     initWebSocket() {
-      wsService.on(EV.CONNECTED, (payload) => {
+      this._on(EV.CONNECTED, (payload) => {
         this.isConnected = true
         // 身份签发后立刻恢复历史 —— 否则一刷新页面，之前的对话就“消失”了。
         // 会话内容本来就是全量保留在 memory/sessions.db 里的，
@@ -182,46 +191,46 @@ export default {
         this.loadHistory()
         this.loadSessions()
       })
-      wsService.on(EV.DISCONNECTED, () => {
+      this._on(EV.DISCONNECTED, () => {
         this.isConnected = false
         // 断线后这一轮收不到 final 了，必须放开，否则再也切不了会话
         this.turnInFlight = false
       })
 
       // 流转事件
-      wsService.on(EV.THINKING, (payload) => this.handleThinking(payload))
-      wsService.on(EV.PLAN, (payload) => this.handlePlan(payload))
-      wsService.on(EV.TOOL_CALL, (payload) => this.handleToolCall(payload))
-      wsService.on(EV.TOOL_RESULT, (payload) => this.handleToolResult(payload))
-      wsService.on(EV.TOOL_ERROR, (payload) => this.handleToolError(payload))
+      this._on(EV.THINKING, (payload) => this.handleThinking(payload))
+      this._on(EV.PLAN, (payload) => this.handlePlan(payload))
+      this._on(EV.TOOL_CALL, (payload) => this.handleToolCall(payload))
+      this._on(EV.TOOL_RESULT, (payload) => this.handleToolResult(payload))
+      this._on(EV.TOOL_ERROR, (payload) => this.handleToolError(payload))
 
       // 消息事件
-      wsService.on(EV.MESSAGE_DELTA, (payload) => this.handleMessageDelta(payload))
-      wsService.on(EV.MESSAGE_FINAL, (payload) => this.handleMessageFinal(payload))
+      this._on(EV.MESSAGE_DELTA, (payload) => this.handleMessageDelta(payload))
+      this._on(EV.MESSAGE_FINAL, (payload) => this.handleMessageFinal(payload))
 
       // 技能学习事件
-      wsService.on(EV.SKILL_LEARNED, (payload) => this.handleSkillLearned(payload))
+      this._on(EV.SKILL_LEARNED, (payload) => this.handleSkillLearned(payload))
 
       // 目标循环 / 子智能体 / 反馈确认 / 教学交互
       //
       // 这些事件后端一直在推，但前端从没监听 —— 多轮任务走到第几轮、
       // 子智能体派了几个、反馈有没有被收到，界面上完全看不到。
       // 统一收进当前轮次的步骤流（FlowPanel 对步骤是通用渲染，无需改布局）。
-      wsService.on(EV.GOAL_ROUND, (payload) => this.addStep('goal_round', payload))
-      wsService.on(EV.GOAL_CONTINUE, (payload) => this.addStep('goal_continue', payload))
-      wsService.on(EV.GOAL_STOP, (payload) => this.addStep('goal_stop', payload))
-      wsService.on(EV.GOAL_PREP_ONLY, (payload) => this.addStep('goal_prep_only', payload))
-      wsService.on(EV.SUBAGENT_SPAWNED, (payload) => this.addStep('subagent_spawned', payload))
-      wsService.on(EV.SUBAGENT_PROGRESS, (payload) => this.addStep('subagent_progress', payload))
-      wsService.on(EV.SUBAGENT_DONE, (payload) => this.addStep('subagent_done', payload))
-      wsService.on(EV.FEEDBACK_ACK, (payload) => this.addStep('feedback_ack', payload))
-      wsService.on(EV.TEACHING_INTERACTIVE, (payload) => this.addStep('teaching_interactive', payload))
+      this._on(EV.GOAL_ROUND, (payload) => this.addStep('goal_round', payload))
+      this._on(EV.GOAL_CONTINUE, (payload) => this.addStep('goal_continue', payload))
+      this._on(EV.GOAL_STOP, (payload) => this.addStep('goal_stop', payload))
+      this._on(EV.GOAL_PREP_ONLY, (payload) => this.addStep('goal_prep_only', payload))
+      this._on(EV.SUBAGENT_SPAWNED, (payload) => this.addStep('subagent_spawned', payload))
+      this._on(EV.SUBAGENT_PROGRESS, (payload) => this.addStep('subagent_progress', payload))
+      this._on(EV.SUBAGENT_DONE, (payload) => this.addStep('subagent_done', payload))
+      this._on(EV.FEEDBACK_ACK, (payload) => this.addStep('feedback_ack', payload))
+      this._on(EV.TEACHING_INTERACTIVE, (payload) => this.addStep('teaching_interactive', payload))
 
       // 意图不明时的澄清请求(带候选项)
-      wsService.on(EV.CLARIFICATION_REQUEST, (payload) => this.handleClarification(payload))
+      this._on(EV.CLARIFICATION_REQUEST, (payload) => this.handleClarification(payload))
 
       // 错误
-      wsService.on(EV.ERROR, (payload) => this.handleError(payload))
+      this._on(EV.ERROR, (payload) => this.handleError(payload))
 
       wsService.connect()
     },
