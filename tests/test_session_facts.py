@@ -111,3 +111,109 @@ def test_facts_block_uses_current_session_context(monkeypatch):
         "C", (), {"session_id": ""}
     )())
     assert facts_block() == ""
+
+
+# ===== 从持久化的会话消息里把事实捞回来 =====
+
+
+def test_facts_recovered_from_persisted_user_messages():
+    """上下文被裁剪了，但库里还留着用户给过的地址 —— 事实要从那儿捞回来。"""
+    from core.session_facts import facts_from_messages
+
+    msgs = [
+        type("M", (), {"role": "user", "content": (
+            "http://152.53.208.62:9000/ sk-xxxx 模型 Minimax-H3-768p-933-10s"
+        )})(),
+    ]
+    facts = facts_from_messages(msgs)
+    assert facts["base_url"] == "http://152.53.208.62:9000"
+    assert facts["model"] == "Minimax-H3-768p-933-10s"
+
+
+def test_recovered_facts_never_include_the_key():
+    """从消息里捞事实，也不能把密钥明文写进账本。"""
+    from core.session_facts import facts_from_messages
+
+    msgs = [
+        type("M", (), {"role": "user", "content": (
+            "http://1.2.3.4:9000/ sk-nPtzEBDDuXvFPRHFzvfAMKp4XwpzsArNGljBwRxsepHgyWUt"
+        )})(),
+    ]
+    facts = facts_from_messages(msgs)
+    assert "sk-nPtz" not in json.dumps(facts, ensure_ascii=False)
+
+
+def test_ledger_facts_win_over_message_facts():
+    """账本里的是"真实调用过的"，比消息里提到的更可信。"""
+    from core.session_facts import merge_facts
+
+    merged = merge_facts(
+        {"base_url": "http://real:9000"},
+        {"base_url": "http://mentioned:9000", "model": "m"},
+    )
+    assert merged["base_url"] == "http://real:9000"
+    assert merged["model"] == "m"
+
+
+# ===== 回放回归：2026-12-04 那场会话 =====
+
+
+def test_replay_of_real_session_recovers_endpoint(tmp_path, monkeypatch):
+    """回归 2026-12-04 16:00 那轮：上下文裁剪把凭据扔了，事实块要能救回来。
+
+    真实场景：用户第 1 条消息里给了 base_url + key + 模型名，
+    到第 7 轮时上下文预算把早期消息整条丢弃 → agent 说"需要你提供
+    base_url 和 api_key"。现在事实从**持久化的会话消息**里捞，不随窗口缩水。
+    """
+    from core.session_memory import SessionMemoryStore
+    from core.session_facts import build_facts_block, facts_from_session
+
+    store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
+    sid = "s-replay"
+    store.append_message(
+        session_id=sid,
+        role="user",
+        content="http://152.53.208.62:9000/ sk-xxxx 模型 Minimax-H3-768p-933-10s",
+    )
+    monkeypatch.setattr(
+        "core.session_memory.get_session_memory_store", lambda: store
+    )
+
+    facts = facts_from_session(sid)
+    assert facts["base_url"] == "http://152.53.208.62:9000"
+    assert facts["model"] == "Minimax-H3-768p-933-10s"
+    # 密钥明文不进账本
+    assert "sk-xxxx" not in json.dumps(facts, ensure_ascii=False)
+
+    block = build_facts_block(sid)
+    assert "http://152.53.208.62:9000" in block
+    assert "secrets.env" in block
+
+
+def test_replay_context_window_drops_early_message_but_facts_survive(tmp_path, monkeypatch):
+    """核心断言：上下文裁剪掉早期消息后，事实依然拿得回来。"""
+    from core.context import Context
+    from core.session_memory import SessionMemoryStore
+    from core.session_facts import facts_from_session
+
+    store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
+    sid = "s-replay2"
+    store.append_message(
+        session_id=sid, role="user",
+        content="http://152.53.208.62:9000/ sk-xxxx",
+    )
+    monkeypatch.setattr(
+        "core.session_memory.get_session_memory_store", lambda: store
+    )
+
+    # 造一个"窗口里只剩最近两轮"的上下文
+    ctx = Context()
+    ctx.add_message("user", "http://152.53.208.62:9000/ sk-xxxx")
+    ctx.add_message("assistant", "x" * 5000)
+    ctx.add_message("user", "继续")
+    visible = ctx.to_llm_messages(max_tokens=100)
+    visible_text = " ".join(m.get("content", "") for m in visible)
+    assert "152.53.208.62" not in visible_text, "上下文确实把早期消息裁掉了"
+
+    # 但事实还在
+    assert facts_from_session(sid)["base_url"] == "http://152.53.208.62:9000"

@@ -137,9 +137,68 @@ def record_from_code(code: str, session_id: str = "") -> Dict[str, str]:
     return captured
 
 
+#: 消息里"像模型名"的token：ASCII、含数字、含连字符
+_MODELISH_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9.]+){1,5}\b")
+
+
+def facts_from_messages(messages: Any) -> Dict[str, str]:
+    """从**持久化的会话消息**里把事实捞回来。
+
+    为什么要有这条：上下文有硬预算，早期消息会被整条裁掉（凭据就是这么
+    丢的）。但会话消息在库里一直留着 —— 从那儿捞，事实就不随窗口缩水。
+
+    同样**不记密钥明文**。
+    """
+    out: Dict[str, str] = {}
+    for msg in messages or ():
+        if getattr(msg, "role", "") != "user":
+            continue
+        text = getattr(msg, "content", "") or ""
+        url = _URL_RE.search(text)
+        if url and "base_url" not in out:
+            out["base_url"] = url.group(0)
+        for token in _MODELISH_RE.findall(text):
+            if any(p.search(token) for p in _SECRET_PATTERNS):
+                continue  # 密钥样式的东西不是模型名
+            if "://" in token or token.lower().startswith("http"):
+                continue
+            if any(ch.isdigit() for ch in token):
+                out.setdefault("model", token)
+                break
+    return out
+
+
+def facts_from_session(session_id: str) -> Dict[str, str]:
+    """从本会话的持久化消息里捞事实。"""
+    if not session_id:
+        return {}
+    try:
+        from core.session_memory import get_session_memory_store
+
+        store = get_session_memory_store()
+        messages = store.get_messages(session_id, limit=60)
+    except Exception:
+        return {}
+    return facts_from_messages(messages)
+
+
+def merge_facts(
+    primary: Optional[Dict[str, Any]], secondary: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """合并两份事实：**primary 优先**（账本里的是真实调用过的，更可信）。"""
+    merged: Dict[str, Any] = {}
+    for source in (primary or {}, secondary or {}):
+        for key, value in source.items():
+            if value and key not in merged:
+                merged[key] = value
+    return merged
+
+
 def build_facts_block(session_id: str, facts: Optional[Dict[str, Any]] = None) -> str:
     """给规划层的"本会话已配置事实"块。没有事实就返回空串（不注入噪音）。"""
     data = facts if facts is not None else load_facts(session_id)
+    # 账本没有的，从持久化消息里补（上下文裁剪不会影响它）
+    data = merge_facts(data, facts_from_session(session_id))
     if not data:
         return ""
     lines = ["【本会话已配置的外部接口】"]
