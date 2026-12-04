@@ -59,3 +59,29 @@ def test_websocket_rejects_unknown_origin(client):
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/pubsub", headers={"origin": "http://evil.test"}):
             pass
+
+
+def test_default_whitelist_covers_frontend_port():
+    """默认白名单必须包含前端实际端口。
+
+    实机（2026-12-04）：默认只有 3000 / 5173（脚手架默认值），而
+    `frontend/vite.config.js` 是 8888 → 浏览器发起的 /pubsub 握手被判成
+    陌生来源 close(1008)，前端"连不上"但 HTTP 一切正常，极易误判。
+
+    这个断言不是"防手滑"，是把两端配置钉在一起：改端口必须同步这里。
+    """
+    from backend.origin_guard import allowed_origins
+    from infra.config import config
+
+    # 不 monkeypatch —— 断言的就是**默认值**本身
+    assert "http://localhost:8888" in allowed_origins()
+    assert "http://127.0.0.1:8888" in allowed_origins()
+    assert "http://localhost:8888" in str(config.cors_allowed_origins)
+
+
+def test_websocket_accepts_frontend_origin(client):
+    """前端 8888 的握手要能进得去（不是 403/1008）。"""
+    with client.websocket_connect(
+        "/pubsub", headers={"origin": "http://localhost:8888"}
+    ) as ws:
+        ws.close()

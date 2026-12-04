@@ -41,9 +41,15 @@ class Config(BaseSettings):
     # 浏览器来源白名单（CORS 与 WebSocket 握手共用一份判据）。
     # 逗号分隔；`*` = 不限制（等于把 agent 对所有网页敞开，不建议）。
     # 局域网访问要把前端实际地址写进来，例如 http://192.168.1.10:3000
+    #
+    # 3000 / 5173 是脚手架默认值；**8888 是本项目前端实际端口**
+    # （`frontend/vite.config.js`）。少了它，浏览器发起的 /pubsub 握手会被
+    # 判成陌生来源直接 close(1008)，前端看起来"连不上"，而 HTTP 轮询仍正常
+    # —— 排查时很容易误判成 WS 服务本身的问题。
     cors_allowed_origins: str = Field(
         "http://localhost:3000,http://127.0.0.1:3000,"
-        "http://localhost:5173,http://127.0.0.1:5173",
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:8888,http://127.0.0.1:8888",
         description="允许访问后端的浏览器 origin（逗号分隔，* = 不限制）",
     )
 
