@@ -131,13 +131,20 @@ class Session:
         """停掉 worker。未开始的任务直接丢弃（会话已过期）。"""
         self._closed = True
         worker, self._worker = self._worker, None
-        if worker is None:
-            return
-        worker.cancel()
-        try:
-            await worker
-        except asyncio.CancelledError:
-            pass
+        if worker is not None:
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+        # worker 被取消后，队列里没开始的 job 永远不会走到 task_done()，
+        # `_queue.join()` 会永久挂起（drain() 用它）。这里补齐计数。
+        while True:
+            try:
+                self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._queue.task_done()
 
 
 class SessionManager:
@@ -272,6 +279,18 @@ class SessionManager:
                 self._by_session.pop(session.session_id, None)
                 if session not in to_dispose:
                     to_dispose.append(session)
+
+            # 只 init、从不说话的身份没有对应 Session，上面的遍历看不到它们 ——
+            # 不单独回收的话 _identities / _by_conn 会随浏览器重连单调增长。
+            stale = [
+                cid
+                for cid, ident in self._identities.items()
+                if cid not in self._sessions and now - ident.last_active > self.ttl_s
+            ]
+            for cid in stale:
+                ident = self._identities.pop(cid, None)
+                if ident is not None:
+                    self._by_conn.pop(ident.conn_id, None)
 
         for session in to_dispose:
             await self._dispose_session(session)
