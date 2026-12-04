@@ -74,6 +74,9 @@ class OrchestratorAgent(BaseAgent):
         避免它把未完成说成已完成。
         """
         tool_data = self._format_tool_results(tool_results)
+        facts = self._build_execution_facts(tool_results)
+        if facts:
+            tool_data = f"{tool_data}\n\n{facts}"
         ctx_block = self._build_context_block(context, user_input)
         if selected_skill and selected_skill.method:
             return await self._generate_with_methodology(
@@ -99,6 +102,9 @@ class OrchestratorAgent(BaseAgent):
     ) -> AsyncIterator[str]:
         """流式输出(逐 token)"""
         tool_data = self._format_tool_results(tool_results)
+        facts = self._build_execution_facts(tool_results)
+        if facts:
+            tool_data = f"{tool_data}\n\n{facts}"
         ctx_block = self._build_context_block(context, user_input)
         if selected_skill and selected_skill.method:
             prompt = self._build_prompt(user_input, tool_data,
@@ -210,6 +216,42 @@ class OrchestratorAgent(BaseAgent):
                     content = content[:400] + "..."
                 lines.append(f"- {role}: {content}")
         return "\n".join(lines).strip()
+
+    def _build_execution_facts(self, tool_results: Dict[str, ToolResult]) -> str:
+        """本轮执行事实：哪些工具成了、哪些挂了、真实产物是什么。
+
+        ## 为什么要有这一段
+
+        实机事故（2026-12-04 16:00）：4 个工具失败 3 个，回答却说"成片已经有了"，
+        让用户去看三周前的旧 mp4。工具的原始错误虽然在 prompt 里（`[错误] xxx`），
+        但那只是流水账 —— **模型看不到"所以这一轮其实什么都没产出"这个结论**。
+
+        把结论摆在模型眼前，比在提示词里写"不要夸大"管用。
+        """
+        results = tool_results or {}
+        if not results:
+            return ""
+        ok = [n for n, r in results.items() if getattr(r, "success", False)]
+        bad = [n for n, r in results.items() if not getattr(r, "success", False)]
+        artifacts: List[str] = []
+        for result in results.values():
+            data = getattr(result, "data", None)
+            if not isinstance(data, dict):
+                continue
+            for item in data.get("artifacts") or []:
+                if isinstance(item, dict):
+                    name = str(item.get("path") or item.get("name") or "").strip()
+                    if name and name not in artifacts:
+                        artifacts.append(name)
+        lines = [
+            "【本轮执行事实】",
+            f"- 调用成功：{'、'.join(ok) if ok else '无'}",
+            f"- 调用失败：{'、'.join(bad) if bad else '无'}",
+            f"- 本轮真实产物：{'、'.join(artifacts) if artifacts else '无'}",
+            "只能引用上面列出的产物；失败的工具没有产出任何东西，"
+            "不要把没做成的说成做成了。",
+        ]
+        return "\n".join(lines)
 
     def _format_tool_results(self, tool_results: Dict[str, ToolResult]) -> str:
         if not tool_results:

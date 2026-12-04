@@ -1,0 +1,224 @@
+"""最终回答的交付物校验 —— 不让 agent 声称交付了不存在的文件。
+
+## 为什么要有这个
+
+实机事故（2026-12-04 16:00）：4 个工具失败 3 个，agent 回答"成片已经有了，
+不用等那条异步链路"，让用户去看 `样片_MiniMax_成片.mp4` —— 那是 11-18 的旧文件；
+它自己计划的 `竹影剑决_成片.mp4` 根本没生成（`python_exec` 被 `subprocess`
+黑名单拦下，`publish_artifact` 依赖失败）。
+
+工具失败当时**只被记进了 trace**（`core/agent_turn.py`），没有任何一道闸
+检查"最终回答里提到的文件到底存不存在"。于是模型说什么就发什么。
+
+## 做什么
+
+三件确定性判断，不指望模型自省：
+
+1. 抽取回答里"看起来像交付物"的路径（白名单扩展名 + 反引号/引号/路径分隔符）；
+2. 校验存在性 —— 不存在 → missing；存在但不是本轮产物 → stale；
+3. 本轮有工具失败（或压根没执行工具）而回答里没有失败表述 → 追加说明。
+
+**只追加勘误句，不改模型原句** —— 删改原句容易破坏正常回答。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, List, Optional, Sequence
+
+#: 只有这些扩展名才可能是"交付物"。散文里的 main.py / os.system 之类不算。
+DELIVERABLE_EXTS = {
+    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg",
+    ".md", ".docx", ".xlsx", ".pptx", ".pdf", ".csv",
+    ".html", ".json", ".txt",
+}
+
+#: 回答里提到"失败了"的迹象 —— 出现了就不再追加失败说明。
+FAILURE_HINTS = (
+    "失败", "没生成", "未生成", "没有生成", "没产出", "未产出", "没有产出",
+    "未能", "没能", "被拦", "拦截", "无法", "出错", "错误", "error", "failed",
+    "没跑通", "不成功", "拿不到", "没有拿到", "没跑起来", "超时",
+)
+
+#: 回答里"我做过某事"的迹象。本轮一次工具都没调时说这些话 = 幻觉执行。
+EXECUTION_CLAIMS = (
+    "提交了", "提交到", "请求了", "调用了", "发起了", "跑了一次", "跑了一遍",
+    "执行了", "跑通了", "接口返回", "返回了",
+)
+
+#: 路径候选：反引号/引号包裹，或含路径分隔符。
+_PATH_TOKEN_RE = re.compile(
+    r"[`\"'“”‘’]?([^\s`\"'“”‘’，。；：、（）()\[\]{}<>]{1,120}\.[A-Za-z0-9]{1,8})[`\"'“”‘’]?"
+)
+#: 明显不是路径的东西
+_SKIP_TOKEN_RE = re.compile(r"^(https?://|www\.|/api/|\.\.?[/\\])", re.IGNORECASE)
+
+
+@dataclass
+class CheckResult:
+    """校验结论。``annotated`` 是可以直接发给用户的那份答案。"""
+
+    #: 回答里承诺了、但工作区里根本没有的文件
+    missing: List[str] = field(default_factory=list)
+    #: 存在、但不是本轮产物（历史遗留）的文件
+    stale: List[str] = field(default_factory=list)
+    #: 本轮有工具失败，而回答里没说 —— 需要追加失败说明
+    needs_failure_note: bool = False
+    #: 本轮没执行任何工具，而回答却说"我提交了/调用了" —— 需要追加说明
+    needs_execution_note: bool = False
+    #: 加了勘误之后的答案（原句保持不动）
+    annotated: str = ""
+
+    @property
+    def has_note(self) -> bool:
+        return bool(self.missing or self.stale or self.needs_failure_note or self.needs_execution_note)
+
+
+def _ext_of(name: str) -> str:
+    return Path(name).suffix.lower()
+
+
+def _looks_like_deliverable(token: str, raw: str) -> bool:
+    """这个 token 值得校验吗？"""
+    if not token or _SKIP_TOKEN_RE.match(token):
+        return False
+    if _ext_of(token) not in DELIVERABLE_EXTS:
+        return False
+    # 只认"被引起来"或"带路径分隔符"的 —— 正文里随口提一句文件名不算交付
+    quoted = any(q in raw for q in ("`", '"', "'", "“", "”"))
+    has_sep = "/" in token or "\\" in token
+    return quoted or has_sep
+
+
+def _candidate_tokens(ans: str) -> List[str]:
+    out: List[str] = []
+    for match in _PATH_TOKEN_RE.finditer(ans):
+        token = match.group(1).strip().rstrip(".,;:!?")
+        if not token:
+            continue
+        raw = match.group(0)
+        if _looks_like_deliverable(token, raw):
+            out.append(token)
+    # 去重保序
+    seen = set()
+    uniq = []
+    for token in out:
+        if token not in seen:
+            seen.add(token)
+            uniq.append(token)
+    return uniq
+
+
+def _normalize(token: str) -> str:
+    return token.replace("\\", "/").lstrip("./")
+
+
+def _resolve(root: Path, token: str) -> Optional[Path]:
+    """在工作区里找这个 token。
+
+    - 直接命中（相对路径或绝对路径）；
+    - 命中"第一段是前缀"的简写（`样片_镜头01/03/04.mp4` 这种）。
+    """
+    norm = _normalize(token)
+    direct = (root / norm)
+    try:
+        if direct.is_file():
+            return direct
+    except OSError:
+        pass
+    # 简写：`样片_镜头01/03/04.mp4` → 用第一段做前缀找
+    first = norm.split("/")[0]
+    if first and first != norm:
+        try:
+            for path in root.rglob(first + "*"):
+                if path.is_file():
+                    return path
+        except OSError:
+            pass
+    # 绝对路径也看一眼
+    try:
+        p = Path(token)
+        if p.is_file():
+            return p
+    except OSError:
+        pass
+    return None
+
+
+def _is_session_artifact(
+    path: Path,
+    session_artifacts: Sequence[str],
+    session_start: float = 0.0,
+) -> bool:
+    """这个文件算不算"本会话的产物"？
+
+    两种口径都算：
+    - 本轮工具结果里登记过的（``session_artifacts``）；
+    - mtime 晚于会话开始时间 —— 本会话早前几轮生成的文件也算，
+      只是这一轮没产出而已（说它是"历史遗留"是冤枉）。
+    """
+    names = {Path(a).name for a in session_artifacts or ()}
+    if path.name in names:
+        return True
+    if session_start > 0:
+        try:
+            if path.stat().st_mtime >= session_start:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def check_answer(
+    ans: str,
+    *,
+    workspace_root: Optional[Path] = None,
+    session_artifacts: Optional[Iterable[str]] = None,
+    failed_tools: Optional[Iterable[str]] = None,
+    executed_tools: Optional[Iterable[str]] = None,
+    session_start: float = 0.0,
+) -> CheckResult:
+    """检查最终回答，必要时追加勘误句。"""
+    text = ans or ""
+    artifacts = list(session_artifacts or ())
+    failed = list(failed_tools or ())
+    executed = list(executed_tools or ())
+
+    result = CheckResult(annotated=text)
+
+    if workspace_root is not None:
+        root = Path(workspace_root)
+        for token in _candidate_tokens(text):
+            found = _resolve(root, token)
+            if found is None:
+                result.missing.append(token)
+            elif not _is_session_artifact(found, artifacts, session_start):
+                result.stale.append(token)
+
+    if failed and not any(hint in text for hint in FAILURE_HINTS):
+        result.needs_failure_note = True
+
+    if not executed and any(claim in text for claim in EXECUTION_CLAIMS):
+        result.needs_execution_note = True
+
+    notes: List[str] = []
+    for name in result.missing:
+        notes.append(f"⚠️ 注意：上面提到的 `{name}` **并未生成**（工作区里没有这个文件）。")
+    for name in result.stale:
+        notes.append(
+            f"⚠️ 注意：上面提到的 `{name}` 是**历史遗留文件**，不是本轮生成的产物。"
+        )
+    if result.needs_failure_note:
+        tools = "、".join(f"`{t}`" for t in failed)
+        notes.append(f"⚠️ 本轮有工具执行失败（{tools}），上面的内容不包含这些失败工具的结果。")
+    if result.needs_execution_note:
+        notes.append(
+            "⚠️ 本轮**没有执行任何工具**，上面描述的提交/调用并未真实发生，"
+            "请勿据此判断任务已完成。"
+        )
+
+    if notes:
+        result.annotated = text.rstrip() + "\n\n" + "\n".join(notes)
+    return result

@@ -91,7 +91,7 @@ def _format_age(mtime: float, now: float) -> str:
     return f"{int(delta // 86400)} 天前"
 
 
-def _session_start_time() -> float:
+def session_start_time() -> float:
     """本次会话的开始时间（秒）。拿不到就返回 0.0。
 
     会话 id 形如 ``s-<毫秒时间戳>-<随机后缀>``（`infra/auth.gen_session_id`），
@@ -233,7 +233,7 @@ def build_workspace_block(
     files.sort(key=lambda x: -x[0])
 
     now = time.time()
-    session_start = _session_start_time()
+    session_start = session_start_time()
     lines = []
     for mtime, size, shown in files[:max_entries]:
         age = _format_age(mtime, now)

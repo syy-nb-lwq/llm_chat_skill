@@ -94,6 +94,46 @@ class FeedbackMixin:
                 downgrade(log_exc, where='core/agent.py')
         return out
 
+    def _verify_deliverables(self, ans: str, tool_results: dict) -> str:
+        """出口硬闸：回答里提到的交付物必须真的存在。
+
+        实机事故（2026-12-04 16:00）：4 个工具失败 3 个，回答却说"成片已经有了"，
+        让用户去看三周前的旧 mp4；它自己计划的成片根本没生成
+        （`python_exec` 被 `subprocess` 黑名单拦下）。
+
+        工具失败当时只被记进 trace，没有任何一道闸检查"回答里说的文件存不存在"。
+        这里补上：确定性判断 + **只追加勘误句**，不删改模型原句。
+        """
+        try:
+            from core.deliverable_check import check_answer
+            from core.workspace_view import session_start_time
+            from tools.script_writer import workspace_dir
+
+            results = tool_results or {}
+            artifacts = self._collect_artifacts(results)
+            failed = [
+                name for name, r in results.items()
+                if not getattr(r, "success", False)
+            ]
+            check = check_answer(
+                ans,
+                workspace_root=workspace_dir(),
+                session_artifacts=[a.get("path", "") for a in artifacts],
+                failed_tools=failed,
+                executed_tools=list(results.keys()),
+                session_start=session_start_time(),
+            )
+            if check.has_note:
+                self.logger.warning(
+                    "Agent",
+                    f"交付物校验：缺失={check.missing} 历史遗留={check.stale} "
+                    f"失败工具={failed}",
+                )
+            return check.annotated
+        except Exception as exc:
+            downgrade(exc, where='core/agent.py')
+            return ans
+
     @staticmethod
     def _ensure_answer(ans: str) -> str:
         """空回答兜底 —— 不能给用户一个空气泡。

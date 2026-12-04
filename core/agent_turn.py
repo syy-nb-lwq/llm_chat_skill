@@ -233,6 +233,9 @@ class TurnPipelineMixin:
             emit(EV_MESSAGE_DELTA, {"delta": ans})
 
         ans = self._ensure_answer(ans)
+        # 出口硬闸：回答里承诺的文件必须真的存在、真的来自本会话
+        # （2026-12-04 实机：工具全挂却回答"成片已经有了"）
+        ans = self._verify_deliverables(ans, tc.tool_results)
         # 本轮的工具计划跟着这条助手消息一起落库 —— 会话恢复后
         # 才能知道上一轮调了哪些工具(重试要用)。
         self.context.add_assistant_message(ans, tool_tasks=tc.plan.tool_tasks)

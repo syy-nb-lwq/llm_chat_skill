@@ -131,7 +131,7 @@ def test_session_artifacts_are_marked(fake_roots, monkeypatch):
     (fake_roots / "theirs.mp4").write_bytes(b"x")
     old = time.time() - 3600
     os.utime(fake_roots / "theirs.mp4", (old, old))
-    monkeypatch.setattr(wv, "_session_start_time", lambda: time.time() - 60)
+    monkeypatch.setattr(wv, "session_start_time", lambda: time.time() - 60)
     block = wv.build_workspace_block()
     mine_line = [ln for ln in block.splitlines() if "mine.mp4" in ln][0]
     theirs_line = [ln for ln in block.splitlines() if "theirs.mp4" in ln][0]
@@ -142,7 +142,7 @@ def test_session_artifacts_are_marked(fake_roots, monkeypatch):
 def test_no_star_without_session_context(fake_roots, monkeypatch):
     """拿不到会话上下文时宁可一个都不标 —— 错标比不标更危险。"""
     (fake_roots / "x.mp4").write_bytes(b"x")
-    monkeypatch.setattr(wv, "_session_start_time", lambda: 0.0)
+    monkeypatch.setattr(wv, "session_start_time", lambda: 0.0)
     block = wv.build_workspace_block()
     file_lines = [ln for ln in block.splitlines() if ln.startswith("- ")]
     assert file_lines and not any("★" in ln for ln in file_lines)
