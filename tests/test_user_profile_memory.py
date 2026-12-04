@@ -475,7 +475,11 @@ def _add_scoped(db):
 
 def test_profile_block_omits_scoped_entry_when_topic_unrelated(store, db):
     _add_scoped(db)
-    block = store.build_profile_block(query="我要做电商，怎么选品和物流")
+    # 显式传全类型：本组用例验证的是**全局 vs 限定**的过滤逻辑，
+    # 与"默认只装常驻类型"是两个正交的契约（后者见 test_only_standing_types_by_default）
+    block = store.build_profile_block(
+        query="我要做电商，怎么选品和物流", types=PROFILE_MEMORY_TYPES
+    )
     assert "横屏短剧" in block          # 全局的照常注入
     assert "minimax" not in block       # 限定的不出现
     assert "国际站" not in block
@@ -483,7 +487,9 @@ def test_profile_block_omits_scoped_entry_when_topic_unrelated(store, db):
 
 def test_profile_block_includes_scoped_entry_when_topic_matches(store, db):
     _add_scoped(db)
-    block = store.build_profile_block(query="minimax 的接口怎么调")
+    block = store.build_profile_block(
+        query="minimax 的接口怎么调", types=PROFILE_MEMORY_TYPES
+    )
     assert "minimax" in block
     assert "当前话题相关" in block
     assert "横屏短剧" in block
@@ -492,7 +498,7 @@ def test_profile_block_includes_scoped_entry_when_topic_matches(store, db):
 def test_profile_block_without_query_drops_scoped_entries(store, db):
     """不知道在聊什么（澄清分支等）→ 只给全局的，别猜。"""
     _add_scoped(db)
-    block = store.build_profile_block()
+    block = store.build_profile_block(types=PROFILE_MEMORY_TYPES)
     assert "横屏短剧" in block
     assert "minimax" not in block
 
@@ -508,7 +514,9 @@ def test_global_entries_take_budget_first(store, db):
     """限定条目不该把全局条目挤出预算 —— 全局的永远该在场。"""
     db.add(type="fact", content="用户是做横屏短剧的", confidence=0.95, importance=0.9)
     _add_scoped(db)
-    block = store.build_profile_block(query="minimax", max_chars=60)
+    block = store.build_profile_block(
+        query="minimax", max_chars=60, types=PROFILE_MEMORY_TYPES
+    )
     assert "横屏短剧" in block
 
 

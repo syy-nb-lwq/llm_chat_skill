@@ -38,6 +38,10 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from infra.logger import get_logger
 
+# 复用同一份别名清洗：写入侧的口径只能有一处，
+# 否则单轮抽取和会话归纳会写出两种形状的 recall_keys。
+from core.profile_llm import clean_recall_keys
+
 #: 允许的画像类型（与 `memory_writer.PROFILE_TYPES` 一致）
 ALLOWED_TYPES = {"preference", "habit", "method", "constraint", "fact"}
 
@@ -115,6 +119,24 @@ DIGEST_PROMPT = """你在读用户和助手的一段**连续对话**，任务是
 
 拿不准时：问自己「换一个话题，这句话还成立吗」。成立就留空。
 
+## 关于 recall_keys（检索别名）
+
+`content` 是**给模型读的**，`recall_keys` 是**给检索用的**。两者写法完全不同：
+`content` 是一句完整陈述；`recall_keys` 是**用户可能会怎么问起这件事**的几种说法。
+
+写 3~5 个，覆盖不同说法（口语 / 正式 / 中英文 / 近义词），不要复述 `content`。
+
+**两类都要有**：① 这件事本身的名字（「短剧」「微短剧」）；
+② **用户会拿它来做什么**（「分镜」「脚本」「写台词」）。
+第 2 类最容易漏，但它才是实际检索时命中的那一类 ——
+用户不会说"我是做短剧的"，他会说"帮我写个**分镜**"。
+
+    content: 用户是做横屏短剧的
+    recall_keys: ["短剧", "微短剧", "横屏剧", "分镜", "脚本", "写台词"]
+
+    content: 在 minimax 上优先使用国内站
+    recall_keys: ["minimax", "MiniMax", "这个平台用哪个", "国内站"]
+
 ## 输出
 
 只输出 JSON：
@@ -125,6 +147,7 @@ DIGEST_PROMPT = """你在读用户和助手的一段**连续对话**，任务是
     "kind": "stated|inferred",
     "content": "第三人称短句（不超过 60 字）；有前提就把前提写进句子里",
     "applies_to": "只适用于某个产品/平台/项目时填它的名字，否则空字符串",
+    "recall_keys": ["3~5 个用户可能会怎么问起这件事的说法，每个不超过 12 字"],
     "evidence": [{{"turn": 1, "quote": "原话"}}, {{"turn": 3, "quote": "原话"}}],
     "confidence": 0.0~1.0,
     "importance": 0.0~1.0
@@ -239,6 +262,8 @@ def validate_digest(
         kind = str(raw.get("kind") or "inferred").strip().lower()
         content = str(raw.get("content") or "").strip()
         applies_to = str(raw.get("applies_to") or "").strip()
+        # 检索别名不进证据校验：它是"猜用户会怎么问"，不是事实陈述
+        recall_keys = clean_recall_keys(raw.get("recall_keys"), content=content)
 
         if ftype not in ALLOWED_TYPES:
             continue
@@ -312,6 +337,7 @@ def validate_digest(
             "kind": kind,
             "content": content,
             "applies_to": applies_to,
+            "recall_keys": recall_keys,
             "evidence": quotes,
             "evidence_turns": sorted(distinct),
             "confidence": round(confidence, 3),
@@ -390,6 +416,7 @@ async def digest_with_llm(
                 scope="user",
                 normalized_key=key,
                 applies_to=applies_to,
+                recall_keys=f.get("recall_keys") or [],
                 rule="digest",
                 evidence=" / ".join(f["evidence"]),
                 evidence_turns=f["evidence_turns"],

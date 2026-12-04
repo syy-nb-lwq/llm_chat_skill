@@ -15,13 +15,15 @@ class ManagerMemoryMixin:
     """规划前的记忆召回与用户画像读取。"""
 
     async def _enrich_with_hints(
-        self, user_input: str, session_id: str = ""
+        self, user_input: str, session_id: str = "", intent: str = ""
     ) -> str:
-        """读取历史教训 hints,拼到 user_input 前面
+        """读取历史教训 hints 与**相关画像**，拼到规划输入里
 
         优先使用语义记忆,回退到普通记忆。
         另外:指代型提问("上次那个方案…")会检索**本会话历史**,
         让"回来继续问答"真正可用。
+
+        `intent` 传 L1 的判定结果：闲聊没有信息缺口要补，不做画像召回。
         """
         hints: List[str] = []
 
@@ -42,11 +44,49 @@ class ManagerMemoryMixin:
         session_hints = self._search_session_history(user_input, session_id)
         hints.extend(session_hints)
 
-        if not hints:
+        # 画像**按需召回**：命中才出现，没命中一个字都不加。
+        # 常驻块里只有偏好与雷区；事实类（"用户是做短剧的"）走这里 ——
+        # 它一旦常驻，问天气都会被扯到短剧上。
+        profile_hints = await self._recall_profile_hints(user_input, intent=intent)
+
+        if not hints and not profile_hints:
             return user_input
 
-        hints_text = "\n".join(f"- {h}" for h in hints)
-        return f"{user_input}\n\n[历史经验提示]:\n{hints_text}"
+        blocks = [user_input]
+        if hints:
+            hints_text = "\n".join(f"- {h}" for h in hints)
+            blocks.append(f"[历史经验提示]:\n{hints_text}")
+        if profile_hints:
+            profile_text = "\n".join(f"- {h}" for h in profile_hints)
+            blocks.append(
+                "[相关画像（只在确实与本轮任务相关时参考，不要主动引申）]:\n"
+                f"{profile_text}"
+            )
+        return "\n\n".join(blocks)
+
+    async def _recall_profile_hints(
+        self, user_input: str, *, intent: str = ""
+    ) -> List[str]:
+        """召回与本轮相关的画像片段；失败一律返回空（不影响规划）。"""
+        try:
+            from core.memorykit import get_memory
+
+            hits = await get_memory().long_term.recall(
+                user_input, intent=intent, limit=2
+            )
+        except Exception as exc:
+            downgrade(exc, where='agents/manager_memory.py')
+            return []
+        out: List[str] = []
+        for entry in hits or []:
+            # recall 返回 (entry, score) 或 entry —— 两种都兼容
+            item = entry[0] if isinstance(entry, tuple) else entry
+            content = str(getattr(item, "content", "") or "").strip()
+            if not content:
+                continue
+            kind = str(getattr(item, "type", "") or "").strip()
+            out.append(f"[{kind}] {content}" if kind else content)
+        return out
 
     def profile_block(self) -> str:
         """取用户画像文本块(长期记忆常驻注入)。

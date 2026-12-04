@@ -94,6 +94,38 @@ def _proposal_row_to_dict(row: Any) -> Dict[str, Any]:
     return {k: ("" if v is None else v) for k, v in values.items()}
 
 
+def _recall_haystack(content: str, metadata_json: Any) -> str:
+    """检索打分的文本 = 正文 + 检索别名（`metadata.recall_keys`）。
+
+    ## 为什么别名要进打分
+
+    一条画像只有一个 `content`。存的是「用户是做横屏短剧的」，用户说的是
+    「帮我写个分镜脚本」—— 字面零重合，关键词通道必然召不回。召不回就只能
+    常驻注入，而常驻注入正是"聊股票也带着短剧"的来源。
+
+    别名是写入时（`core/profile_llm.py`）生成的"用户可能会怎么问"，
+    把词汇鸿沟在**写入侧**抹平，检索侧就不用做同义词扩展了。
+
+    **只影响 CJK 通道**：FTS5 的索引建在 `content` 上，加别名要重建索引，
+    而中文场景本来就以 CJK 通道为主（见 `search_cjk` 的注释）。
+
+    解析失败一律退回纯 content —— 检索不能因为一条脏 metadata 就整条丢。
+    """
+    if not metadata_json:
+        return content or ""
+    try:
+        meta = json.loads(metadata_json)
+    except (TypeError, ValueError):
+        return content or ""
+    if not isinstance(meta, dict):
+        return content or ""
+    keys = meta.get("recall_keys")
+    if not isinstance(keys, list) or not keys:
+        return content or ""
+    extra = " ".join(str(k) for k in keys if k)
+    return f"{content or ''} {extra}".strip()
+
+
 def _fts_query(text: str) -> str:
     """把用户输入转成 FTS5 安全查询串。
 
@@ -486,7 +518,7 @@ class MemoryDB:
 
         conn = self._connect()
         cursor = conn.cursor()
-        sql = "SELECT id, content FROM memories WHERE status = 'active'"
+        sql = "SELECT id, content, metadata FROM memories WHERE status = 'active'"
         params: List[Any] = []
         if type:
             sql += " AND type = ?"
@@ -510,7 +542,7 @@ class MemoryDB:
         # 第一阶段:只打分(id + content),不解析 metadata/tags 的 JSON
         scored: List[tuple[str, float]] = []
         for row in rows:
-            s = _score_fragments(row[1], fragments)
+            s = _score_fragments(_recall_haystack(row[1], row[2]), fragments)
             if s >= min_score:
                 scored.append((row[0], s))
         conn.close()

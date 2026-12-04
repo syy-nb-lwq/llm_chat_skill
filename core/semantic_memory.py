@@ -23,6 +23,38 @@ RRF_K = 60
 #: 画像常驻注入的字符预算(粗略 ≈ token × 1.5)
 PROFILE_BLOCK_MAX_CHARS = 400
 
+#: **常驻注入**的类型：必须遵守、且对任何话题都成立的东西。
+#:
+#: 偏好与雷区是"指令"—— 模型不需要判断"该不该用"，照做就行，
+#: 所以每轮都在场是对的。
+PROFILE_STANDING_TYPES = ("preference", "constraint")
+
+#: **按需召回**的类型：背景知识，只在话题真的相关时才该出现。
+#:
+#: fact / habit / method 是"事实"—— 它们没有"必须遵守"的语义，
+#: 常驻注入只会诱导模型主动关联（问天气也扯到用户做短剧）。
+#: 这类必须走检索：命中才出现，没命中就完全不出现。
+#:
+#: 限定型 preference（"在 minimax 上用国内站"）也走召回 —— 它常驻与否
+#: 取决于 query 里有没有那个限定名，没提到时同样不该在场。
+PROFILE_RECALL_TYPES = ("fact", "habit", "method")
+
+#: 画像召回的**字符级**分数门槛（`core.text_match.score_fragments`：命中片段 / 总片段）。
+#:
+#: 为什么不用 RRF 融合分做门槛：中文场景几乎只有 CJK 一条通道命中
+#: （FTS5 的 unicode61 切不开连续汉字），融合分恒为 1/61 ≈ 0.0164，
+#: 没有任何区分度 —— 拿它分档等于没分。
+#:
+#: 0.1 的含义是"整句话里至少有一处二元组落在画像上"。长句天然吃亏
+#: （10 个片段命中 1 个就是 0.1），所以不能更高；再高一点，
+#: 「这个平台哪个好，minimax 还是别的」这种口语长句就永远召不回。
+#:
+#: 精度由另一侧保证：无关话题连一个二元组都命不中（"今天天气怎么样" → 0）。
+RECALL_MIN_CJK_SCORE = 0.1
+
+#: 这些意图下不做画像召回 —— 闲聊没有"信息缺口"要补。
+NO_RECALL_INTENTS = frozenset({"chitchat"})
+
 
 def _norm_for_match(text: str) -> str:
     """匹配用的归一化：去空白 + 小写。
@@ -155,6 +187,7 @@ class SemanticMemoryStore:
         type: Optional[str] = None,
         limit: int = 5,
         scopes: Optional[List[str]] = None,
+        min_cjk_score: Optional[float] = None,
     ) -> List[Tuple[MemoryEntry, float]]:
         """混合检索:向量通道 + 全文通道,**RRF 融合**。
 
@@ -225,6 +258,7 @@ class SemanticMemoryStore:
                 types=type_filter,
                 scopes=scopes,
                 limit=limit * 4,
+                **({"min_score": min_cjk_score} if min_cjk_score is not None else {}),
             )
             for rank, (entry, _score) in enumerate(cjk_hits):
                 _record(rank, entry)
@@ -297,14 +331,16 @@ class SemanticMemoryStore:
     # ---- 用户画像(长期记忆 L2) ----
 
     def get_profile(
-        self, limit: int = 20
+        self, limit: int = 20, types: Optional[Tuple[str, ...]] = None
     ) -> List[MemoryEntry]:
-        """取某用户的画像条目(按 置信度 × 重要度 排序)
+        """取画像条目(按 置信度 × 重要度 排序)
 
-        这是长期记忆的**常驻注入**来源:每轮都在场,不依赖 query 命中。
+        `types` 默认取全集 —— 面板/统计要看到"你记住了我什么"。
+        **注入侧**要传 `PROFILE_STANDING_TYPES`：只有偏好与雷区该常驻，
+        事实类走召回（见 `recall_profile`）。
         """
         entries = self.memory_db.get_recent(
-            types=list(PROFILE_MEMORY_TYPES),
+            types=list(types or PROFILE_MEMORY_TYPES),
             limit=max(limit * 2, 20),
         )
         entries.sort(
@@ -313,13 +349,82 @@ class SemanticMemoryStore:
         )
         return entries[:limit]
 
+    async def recall_profile(
+        self,
+        query: str,
+        *,
+        intent: str = "",
+        limit: int = 2,
+        types: Optional[Tuple[str, ...]] = None,
+    ) -> List[Tuple[MemoryEntry, float]]:
+        """按需召回画像：**只在本轮话题真的相关时才返回**。
+
+        ## 与 `build_profile_block` 的分工
+
+        | | 常驻块 | 本方法 |
+        |---|---|---|
+        | 类型 | 偏好（无条件）/ 雷区 | 其余全部（含限定型偏好） |
+        | 时机 | 每轮都在 system 里 | 规划前检索一次 |
+        | 未命中 | 仍然注入 | **完全不出现** |
+
+        ## 门槛
+
+        精度由 `RECALL_MIN_CJK_SCORE`（字符级命中比例）控制，详见那个常量的注释。
+        意图是 `chitchat` 时直接跳过 —— 闲聊没有信息缺口要补。
+
+        召回结果里**约束/偏好排在前面**：它们一旦出现就会被当成规则执行，
+        排在前面能保证在 `limit` 截断时不被事实类挤掉。
+
+        没命中 → 返回空，调用方不该往提示词里塞任何东西。
+        """
+        if not query or not query.strip():
+            return []
+        if intent in NO_RECALL_INTENTS:
+            return []
+
+        pool = types or PROFILE_MEMORY_TYPES
+        try:
+            hits = await self.search(
+                query,
+                types=list(pool),
+                limit=max(limit * 4, 8),
+                min_cjk_score=RECALL_MIN_CJK_SCORE,
+            )
+        except Exception as exc:
+            self.logger.warning("SemanticMemoryStore", f"画像召回失败(忽略): {exc}")
+            return []
+
+        haystack = _norm_for_match(query)
+        out: List[Tuple[MemoryEntry, float]] = []
+        for entry, score in hits:
+            # 已在常驻块里的条目不要重复召回 —— 同一句话注入两遍，
+            # 模型会当成两条独立信息，权重被无意放大。
+            if entry.type in PROFILE_STANDING_TYPES:
+                applies_to = _applies_to_of(entry)
+                if not applies_to:
+                    continue                     # 无条件型：常驻块里已有
+                if _norm_for_match(applies_to) in haystack:
+                    continue                     # 限定名命中：常驻块已按 query 注入
+            out.append((entry, score))
+            if len(out) >= limit:
+                break
+
+        # 稳定排序：规则类优先（`sort` 是稳定的，同组内保持相关度顺序）
+        out.sort(key=lambda pair: 0 if pair[0].type in PROFILE_STANDING_TYPES else 1)
+        return out
+
     def build_profile_block(
         self,
         limit: int = 20,
         max_chars: int = PROFILE_BLOCK_MAX_CHARS,
         query: str = "",
+        types: Optional[Tuple[str, ...]] = None,
     ) -> str:
-        """把用户画像拼成可注入提示词的文本块
+        """把**常驻**画像拼成可注入提示词的文本块
+
+        只取 `PROFILE_STANDING_TYPES`（偏好 / 雷区）—— 事实类不再无条件
+        注入，改由 `recall_profile` 按需召回。原因：事实类没有"必须遵守"
+        的语义，常驻只会诱导模型主动关联（问股票也扯到用户做短剧）。
 
         预算上限按字符数卡,超了就截断 —— 画像最多 ~400 字符,
         不跟会话内容抢 token(docs/13 §2.8 召回策略)。
@@ -340,7 +445,9 @@ class SemanticMemoryStore:
         完全不出现**。不出现比"出现了但标注了适用条件"更可靠 —— 模型很可能
         忽略标注。
         """
-        entries = self.get_profile(limit=max(limit * 2, 20))
+        entries = self.get_profile(
+            limit=max(limit * 2, 20), types=types or PROFILE_STANDING_TYPES
+        )
         if not entries:
             return ""
 
@@ -390,12 +497,17 @@ class SemanticMemoryStore:
         # 用户在一个**代码工程**里说了一句「先不用加入场景」，agent 立刻接到
         # 「剧本 / 分镜 / 90 秒单集」—— 那个工程里根本没有"场景"这个概念。
         # 原因就是标题只写了「长期记忆」，模型把它当成了当前上下文。
-        out = ["[用户画像](关于这个人的长期事实，**不是本轮任务**)"]
-        out.extend(lines)
-        out.append(
-            "（以上只在与本轮请求相关时才用；不要把它们当成用户现在正在做的事，"
-            "也不要据此替换用户这轮说的领域。）"
-        )
+        #
+        # 注意：`lines` 为空时**不输出标题**。否则会出现"[用户画像]"下面
+        # 空无一物、紧跟一句"以上只在与本轮请求相关时才用"——"以上"没有指代对象。
+        out: List[str] = []
+        if lines:
+            out.append("[用户画像](关于这个人的长期事实，**不是本轮任务**)")
+            out.extend(lines)
+            out.append(
+                "（以上只在与本轮请求相关时才用；不要把它们当成用户现在正在做的事，"
+                "也不要据此替换用户这轮说的领域。）"
+            )
         if scoped_used:
             # 单独起一个小标题：这批只在当前话题下成立，别推广
             out.append("[当前话题相关](只在本话题成立，不要推广到其他场景)")

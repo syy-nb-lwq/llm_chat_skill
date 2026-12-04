@@ -108,6 +108,36 @@ PROFILE_PROMPT = """你要从用户**这一句话**（可能附几轮前文）�
 - 助手说过的话
 - **从别处听来的、用户没有自己表态的内容**
 
+## 关于 recall_keys（检索别名）
+
+`content` 是**给模型读的**，`recall_keys` 是**给检索用的**。两者写法完全不同：
+
+- `content` 是一句完整陈述，读起来像人话
+- `recall_keys` 是**用户可能会怎么问起这件事**的几种说法，用来做关键词匹配
+
+为什么需要它：存的是「用户是做横屏短剧的」，用户下次说的是「帮我写个**分镜脚本**」——
+字面上一个字都不重合，检索必然召回不到，这条画像就永远用不上。
+
+写法要求：
+
+- 3~5 个，**覆盖不同说法**（口语 / 正式 / 中英文 / 近义词），不要复述 `content`
+- **两类都要有**：
+  1. 这件事本身的名字（「短剧」「微短剧」「横屏剧」）
+  2. **用户会拿它来做什么**（「分镜」「脚本」「写台词」「剪辑」）
+- 第 2 类最容易漏，但它才是实际检索时命中的那一类：
+  用户不会说"我是做短剧的"，他会说"帮我写个**分镜**"
+- 写用户会直接说出口的具体名词，不要写"影视创作""内容生产"这种概括
+- 宁可写具体的小词，不要写行业术语
+
+    content: 用户是做横屏短剧的
+    recall_keys: ["短剧", "微短剧", "横屏剧", "分镜", "脚本", "写台词"]
+
+    content: 在 minimax 上优先使用国内站
+    recall_keys: ["minimax", "MiniMax", "国内站", "海外站", "平台选哪个"]
+
+    content: 用户不喜欢使用表情符号
+    recall_keys: ["emoji", "表情", "颜文字", "表情符号"]
+
 ## 输出格式
 
 只输出 JSON：
@@ -117,6 +147,7 @@ PROFILE_PROMPT = """你要从用户**这一句话**（可能附几轮前文）�
     "type": "preference|habit|method|constraint|fact",
     "content": "规范化的短句（不超过 60 字，第三人称描述这个用户；有前提就必须写进句子里）",
     "applies_to": "这条只适用于哪个具体产品/平台/项目/场景；对所有人都成立就填空字符串",
+    "recall_keys": ["3~5 个用户可能会怎么问起这件事的说法，每个不超过 12 字"],
     "evidence": "用户原话里**逐字复制**的那一小段（必须原样，不能改写）",
     "confidence": 0.0~1.0,
     "importance": 0.0~1.0
@@ -138,6 +169,36 @@ PROFILE_PROMPT = """你要从用户**这一句话**（可能附几轮前文）�
 
 #: `applies_to` 的长度上限 —— 它是个名字，不是句子
 MAX_APPLIES_TO_CHARS = 40
+
+#: 检索别名的单条长度上限 —— 它是个词/短语，不是句子
+MAX_RECALL_KEY_CHARS = 12
+#: 单条画像最多存几个别名（多了会稀释匹配信号）
+MAX_RECALL_KEYS = 6
+
+
+def clean_recall_keys(value: Any, *, content: str = "") -> List[str]:
+    """清洗模型给的检索别名。
+
+    只在两种情况下算有用：能命中检索、且不是 `content` 的逐字复述。
+    复述 `content` 的别名是零增益 —— `content` 本身就在检索文本里，
+    多存一遍只是白占索引宽度。
+    """
+    if not isinstance(value, list):
+        return []
+    content_norm = _norm(content)
+    out: List[str] = []
+    for item in value:
+        key = str(item or "").strip()
+        if not key or len(key) > MAX_RECALL_KEY_CHARS:
+            continue
+        if _norm(key) == content_norm:
+            continue
+        if key in out:
+            continue
+        out.append(key)
+        if len(out) >= MAX_RECALL_KEYS:
+            break
+    return out
 
 
 def _norm(text: str) -> str:
@@ -198,6 +259,9 @@ def validate_facts(
         content = str(raw.get("content") or "").strip()
         evidence = str(raw.get("evidence") or "").strip()
         applies_to = str(raw.get("applies_to") or "").strip()
+        # 检索别名**不做证据校验**：它是"猜用户会怎么问"，不是事实陈述。
+        # 编造的别名最多导致召不回来，不会污染画像内容，风险等级不同。
+        recall_keys = clean_recall_keys(raw.get("recall_keys"), content=content)
 
         # --- 类型白名单 ---
         if ftype not in ALLOWED_TYPES:
@@ -241,6 +305,7 @@ def validate_facts(
             "type": ftype,
             "content": content,
             "applies_to": applies_to,
+            "recall_keys": recall_keys,
             "evidence": evidence,
             "confidence": round(confidence, 3),
             "importance": round(importance, 3),
@@ -332,6 +397,7 @@ async def extract_with_llm(
                 scope="user",
                 normalized_key=key,
                 applies_to=applies_to,
+                recall_keys=f.get("recall_keys") or [],
                 rule="llm",
                 evidence=f["evidence"],
             )

@@ -539,7 +539,7 @@ def test_profile_block_is_framed_as_history_not_current_task():
     实机：画像里有"横屏短剧 / 90 秒单集"，用户在代码工程里说了一句"场景"，
     agent 立刻接到"剧本 / 分镜"。
     """
-    from core.memory_db import MemoryEntry
+    from core.memory_db import PROFILE_MEMORY_TYPES, MemoryEntry
     from core.semantic_memory import SemanticMemoryStore
 
     entry = MemoryEntry(
@@ -547,9 +547,11 @@ def test_profile_block_is_framed_as_history_not_current_task():
         metadata={}, confidence=0.9, importance=0.8,
     )
     store = object.__new__(SemanticMemoryStore)
-    store.get_profile = lambda limit=20: [entry]
+    store.get_profile = lambda limit=20, types=None: [entry]
 
-    block = store.build_profile_block()
+    # 显式传全类型：本用例验的是**标题怎么框定**，与"哪些类型该常驻"正交
+    # （后者见 tests/test_profile_recall.py）
+    block = store.build_profile_block(types=PROFILE_MEMORY_TYPES)
     assert "不是本轮任务" in block
     assert "短剧" in block
     assert block.rstrip().endswith("。）") or "不要据此替换" in block

@@ -77,6 +77,17 @@ class MemoryCandidate:
     #: 之后聊电商也会被这条约束挡住。存下限定名之后，注入侧才能做到
     #: "话题不相关就干脆不出现"（见 `semantic_memory.build_profile_block`）。
     applies_to: str = ""
+    #: **检索别名** —— 用户可能会用什么说法问起这件事。
+    #:
+    #: 一条画像只有一个 `content`，但用户问法有无数种：
+    #: 存的是「用户是做横屏短剧的」，用户说的是「帮我写个分镜脚本」——
+    #: 字面上一个字都不重合，关键词检索必然召不回，于是只能常驻注入，
+    #: 代价是任何话题都带着它。
+    #:
+    #: 存下 3~5 个常见说法（含中文/英文/口语），检索侧就能命中；
+    #: 命中不了就干脆不出现 —— 这才是"按需召回"能成立的前提。
+    #: 只用于检索，**不进提示词**（模型读的仍是 `content`）。
+    recall_keys: List[str] = field(default_factory=list)
 
 
 # ===== 抽取策略（可替换）=====
@@ -645,6 +656,10 @@ class MemoryWriter:
         if candidate.applies_to:
             meta["applies_to"] = candidate.applies_to
             tags = [candidate.applies_to]
+        # 检索别名：只给检索通道用，不进提示词。
+        # 没有它，一条画像只能靠"常驻注入"保证被看到 —— 那正是无差别污染的来源。
+        if candidate.recall_keys:
+            meta["recall_keys"] = list(candidate.recall_keys)
         # 归纳来源的轮次 —— 让这条记忆可回溯到具体几轮对话
         if candidate.evidence_turns:
             meta["evidence_turns"] = list(candidate.evidence_turns)

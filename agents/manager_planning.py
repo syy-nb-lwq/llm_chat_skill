@@ -268,12 +268,16 @@ class ManagerPlanningMixin:
             `error` 带原始信息（会进 PlanResult.intent_detail，便于排查）。
             返回值里带上 `enriched_input` 是因为后面判"召回准不准"要用同一份输入。
         """
-        # 读取历史教训 hints,拼到 user_input 前面
+        # 读取历史教训 hints + 相关画像，拼到 user_input 后面
+        #
+        # 画像分两条路走：常驻块（偏好/雷区）在 system 里，事实类在这里
+        # **按需召回** —— 命中才出现，没命中一个字都不加。
+        intent_label = getattr(intent_hint, "label_value", "") if intent_hint else ""
         enriched_input = await self._enrich_with_hints(
-            user_input, session_id=session_id
+            user_input, session_id=session_id, intent=intent_label
         )
 
-        # 用户画像(长期记忆):**常驻注入**,不依赖 query 命中
+        # 用户画像(长期记忆):偏好与雷区**常驻注入**,不依赖 query 命中
         if not profile_block:
             profile_block = self.profile_block()
 

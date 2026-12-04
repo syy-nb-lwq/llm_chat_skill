@@ -95,6 +95,25 @@ class LongTermMemory:
             types=list(PROFILE_MEMORY_TYPES), limit=limit
         )
 
+    async def recall(
+        self, query: str, *, intent: str = "", limit: int = 2
+    ) -> List[Any]:
+        """按需召回画像（事实 / 习惯 / 方法类）。
+
+        与 `profile_block` 的分工：那个是**常驻**的偏好与雷区，这个是
+        **命中才出现**的背景知识。没命中就返回空，调用方不该补任何占位文本。
+        """
+        try:
+            return await self.profile_store.recall_profile(
+                query, intent=intent, limit=limit
+            )
+        except Exception as exc:
+            try:
+                self.logger.warning("LongTermMemory", f"画像召回失败: {exc}")
+            except Exception as exc:
+                downgrade(exc, where='core/memorykit/long_term.py')
+            return []
+
     def get_profile_entry(self, memory_id: str) -> Optional[Any]:
         return self.profile_store.memory_db.get(memory_id)
 
