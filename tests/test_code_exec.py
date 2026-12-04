@@ -607,3 +607,51 @@ def test_getattr_on_plain_object_still_allowed():
     """误伤检查：普通对象上的动态属性读取不能被拦（agent 的数据脚本常用）。"""
     code = 'row = object()\nname = "value"\ngetattr(row, name)'
     assert blocking_findings(check_code(code)) == []
+
+
+# ============================================================
+# 8. 超时清理必须杀掉整棵进程树（2026-12-04 审阅）
+# ============================================================
+
+
+@pytest.mark.asyncio
+async def test_kill_process_group_kills_grandchildren(tmp_path):
+    """超时清理必须杀掉整棵进程树。
+
+    实测（2026-12-04）：Windows 上没有 os.killpg，start_new_session 也不建进程组，
+    只 proc.kill() 时脚本自己拉起的孙进程会变成孤儿继续跑。
+    """
+    import asyncio
+    import sys
+
+    from tools.python_exec import _kill_process_group
+
+    beat = tmp_path / "beat.txt"
+    child_code = (
+        "import pathlib, time\n"
+        f"p = pathlib.Path(r'{beat.as_posix()}')\n"
+        "while True:\n"
+        "    p.write_text(str(time.time()))\n"
+        "    time.sleep(0.1)\n"
+    )
+    parent_code = (
+        "import subprocess, sys, time\n"
+        "child = " + repr(child_code) + "\n"
+        "subprocess.Popen([sys.executable, '-c', child])\n"
+        "time.sleep(60)\n"
+    )
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", parent_code, start_new_session=True
+    )
+    for _ in range(100):
+        if beat.exists():
+            break
+        await asyncio.sleep(0.1)
+    assert beat.exists(), "孙进程没起来"
+
+    _kill_process_group(proc)
+    await asyncio.sleep(1.0)
+    mtime1 = beat.stat().st_mtime_ns
+    await asyncio.sleep(1.5)
+    mtime2 = beat.stat().st_mtime_ns
+    assert mtime1 == mtime2, "孙进程在清理后仍然活着（心跳还在写）"

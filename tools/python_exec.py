@@ -43,6 +43,7 @@ import ast
 import asyncio
 import os
 import shutil
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -920,21 +921,38 @@ class PythonExecTool(Tool):
 
 
 def _kill_process_group(proc) -> None:
-    """超时后杀掉整个进程组。
+    """超时后杀掉整棵进程树。
 
-    只 kill 父进程的话,脚本 `subprocess` 出去的子进程会变成孤儿继续跑
-    —— 虽然 `subprocess` 已经在静态检查里被禁了,但脚本可以自己 fork。
+    POSIX：子进程用 `start_new_session=True` 起在独立进程组里，`killpg` 整组杀。
+    Windows：**没有进程组**，`start_new_session` 也不生效（实测），只能
+    `taskkill /T` 按进程树杀 —— 只 `proc.kill()` 的话，脚本自己拉起的孙进程
+    会变成孤儿继续跑（2026-12-04 实测）。
     """
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            downgrade(exc, where="tools/python_exec.py")
+        try:
+            proc.kill()
+        except OSError as exc:
+            downgrade(exc, where="tools/python_exec.py")
+        return
+
     try:
         if hasattr(os, "killpg"):
             os.killpg(os.getpgid(proc.pid), 9)
         else:
             proc.kill()
-    except Exception:
+    except OSError:
         try:
             proc.kill()
-        except Exception as exc:
-            downgrade(exc, where='tools/python_exec.py')
+        except OSError as exc:
+            downgrade(exc, where="tools/python_exec.py")
 
 
 def _run_dir() -> Path:
