@@ -51,6 +51,8 @@ class SkillRegistry:
         self._by_version: Dict[str, Dict[str, Skill]] = defaultdict(dict)
         # name -> active version
         self._active_versions: Dict[str, str] = {}
+        # name -> 同时标记 active 的版本列表（磁盘上出现多个 active 时非空）
+        self._active_conflicts: Dict[str, List[str]] = {}
         # 兼容旧 API
         self._by_name: Dict[str, Skill] = {}
         self._by_id: Dict[str, Skill] = {}
@@ -72,6 +74,16 @@ class SkillRegistry:
             self._pattern_index[p.lower()].append(skill.name)
         # 加载时遇到 active=true 标记
         if getattr(skill, "active", False):
+            prev = self._active_versions.get(skill.name)
+            if prev is not None and prev != skill.version:
+                bucket = self._active_conflicts.setdefault(skill.name, [prev])
+                if skill.version not in bucket:
+                    bucket.append(skill.version)
+                self.logger.warning(
+                    "Skills",
+                    f"技能 {skill.name} 有多个 active 版本 {bucket}，"
+                    f"取数值最大者（不再依赖加载顺序）",
+                )
             self._active_versions[skill.name] = skill.version
 
     def add(self, skill: Skill, persist: bool = False, base_path: Optional[Path] = None) -> None:
@@ -114,6 +126,10 @@ class SkillRegistry:
     def active_versions(self) -> Dict[str, str]:
         return dict(self._active_versions)
 
+    def active_conflicts(self) -> Dict[str, List[str]]:
+        """磁盘上同时标记 active 的版本（正常应为空）。"""
+        return {name: list(versions) for name, versions in self._active_conflicts.items()}
+
     def all(self) -> List[Skill]:
         """返回所有 active 版本。"""
         out: List[Skill] = []
@@ -139,12 +155,16 @@ class SkillRegistry:
         self._by_id.clear()
         self._pattern_index.clear()
         self._active_versions.clear()
+        self._active_conflicts.clear()
         for s in skills:
             self._index(s)
         # 自动选择每个 name 的最新 version 作 active(若 YAML 未声明)
         for name, versions in self._by_version.items():
             if name not in self._active_versions:
                 self._active_versions[name] = _max_version(versions.keys())
+        # 冲突时用最大版本号覆盖"最后加载者胜出"，行为确定
+        for name, versions in self._active_conflicts.items():
+            self._active_versions[name] = _max_version(versions)
 
     def match(self, user_input: str, top_k: int = 3) -> List[Skill]:
         text = user_input.lower().strip()

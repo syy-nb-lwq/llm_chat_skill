@@ -23,6 +23,15 @@ def _bump_version(version: str) -> str:
         return "1.0.1"
 
 
+def _atomic_write_yaml(path: Path, data: Dict) -> None:
+    """先写临时文件再 replace —— 崩溃不会留下半截 YAML。"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8"
+    )
+    tmp.replace(path)
+
+
 class SkillStore:
     """Compatibility facade for skill CRUD and matching."""
 
@@ -78,13 +87,13 @@ class SkillStore:
             data = skill.to_dict()
             data["active"] = True
             path = target_dir / f"{skill.name}@{skill.version}.yaml"
-            path.write_text(
-                yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
+            _atomic_write_yaml(path, data)
         except Exception as exc:
             self.logger.error("Skills", f"技能落盘失败 {skill.name}: {exc}")
             return None
+
+        # 同名旧版本必须让位，否则磁盘上会有两个 active（registry 只能猜）
+        self._demote_other_versions(skill.name, skill.version)
 
         try:
             self.add(skill, set_active=True)
@@ -232,34 +241,16 @@ class SkillStore:
         data["active"] = True
         data["updated_at"] = datetime.now().isoformat()
 
+        # 先降级旧版本，再原子写新版本（顺序理由见 _demote_other_versions）
+        written = self._demote_other_versions(skill_name, new_version)
+
         new_path = source_path.parent / f"{skill_name}@{new_version}.yaml"
         try:
-            new_path.write_text(
-                yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
-        except Exception as exc:
+            _atomic_write_yaml(new_path, data)
+        except OSError as exc:
             self.logger.error("Skills", f"update_skill: 写入失败 {new_path}: {exc}")
             return []
-
-        written = [str(new_path)]
-
-        # 旧版本降级为非 active(文件内容保留,可回滚)
-        for old_path in self._version_files(skill_name, current_version):
-            if old_path.resolve() == new_path.resolve():
-                continue
-            if old_path.suffix.lower() != ".yaml":
-                continue
-            try:
-                old_data = yaml.safe_load(old_path.read_text(encoding="utf-8")) or {}
-                old_data["active"] = False
-                old_path.write_text(
-                    yaml.safe_dump(old_data, allow_unicode=True, sort_keys=False),
-                    encoding="utf-8",
-                )
-                written.append(str(old_path))
-            except Exception as exc:
-                self.logger.error("Skills", f"update_skill: 降级旧版本失败 {old_path}: {exc}")
+        written.append(str(new_path))
 
         self.reload()
         self.logger.info(
@@ -330,6 +321,36 @@ class SkillStore:
             for path in root.rglob(f"{skill_name}.yaml"):
                 return path
         return None
+
+    def _demote_other_versions(self, skill_name: str, keep_version: str) -> List[str]:
+        """把同名其它版本文件标记 active: false。返回改写过的文件路径。
+
+        顺序很关键：**先降级再写新版本**。反过来（先写新 active）时中途崩溃
+        会留下两个 active；先降级时中途崩溃只是暂时没有 active，registry 会
+        回落到最大版本号，语义仍然确定。
+        """
+        written: List[str] = []
+        keep_stem = f"{skill_name}@{keep_version}"
+        for root in self._search_roots():
+            if not root.exists():
+                continue
+            for path in root.rglob(f"{skill_name}@*.yaml"):
+                if path.stem == keep_stem:
+                    continue
+                try:
+                    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+                except (OSError, yaml.YAMLError) as exc:
+                    self.logger.warning("Skills", f"读取旧版本失败 {path}: {exc}")
+                    continue
+                if data.get("active") is False:
+                    continue
+                data["active"] = False
+                try:
+                    _atomic_write_yaml(path, data)
+                    written.append(str(path))
+                except OSError as exc:
+                    self.logger.error("Skills", f"降级旧版本失败 {path}: {exc}")
+        return written
 
     def _next_version(self, skill_name: str, current_version: str) -> str:
         """生成下一个未被占用的版本号。"""

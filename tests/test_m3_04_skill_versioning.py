@@ -203,3 +203,62 @@ def test_delete_version_does_not_touch_other_versions(tmp_path):
 
     assert not (skills_dir / "demo@1.0.0.yaml").exists()
     assert (skills_dir / "demo@1.0.1.yaml").exists()
+
+
+# ============================================================
+# active 指针必须唯一（2026-12-04 审阅）
+# ============================================================
+
+
+def test_persist_demotes_other_versions(store):
+    """persist 一个同名新版本后，只能有一个 active。
+
+    夹具里的 demo@1.0.0.yaml 没有 active 字段，所以要先把它写成
+    "之前 persist 过"的样子（persist 落盘时一定会写 active: true），
+    否则测不到"旧 active 没被降级"这个真问题。
+    """
+    skill_store, skills_dir = store
+    from skills.models import Skill
+
+    (skills_dir / "demo@1.0.0.yaml").write_text(
+        "name: demo\nversion: 1.0.0\ncapability: a\n"
+        "method: old method\npatterns: [demo]\nsteps: []\nactive: true\n",
+        encoding="utf-8",
+    )
+
+    new_skill = Skill(
+        name="demo",
+        version="2.0.0",
+        capability="a",
+        method="brand new",
+        patterns=["demo"],
+        steps=[],
+        source="taught",
+    )
+    assert skill_store.persist(new_skill) is not None
+
+    actives = []
+    for path in skills_dir.rglob("demo@*.yaml"):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if data.get("active"):
+            actives.append(path.name)
+    assert actives == ["demo@2.0.0.yaml"], f"同时 active 的版本: {actives}"
+
+
+def test_registry_reports_multiple_active_conflict(tmp_path):
+    """磁盘上真出现两个 active 时，registry 必须报出来而不是静默取最后一个。"""
+    import skills.manager as mgr
+
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir(parents=True)
+    for version in ("1.0.0", "1.0.1"):
+        (skills_dir / f"demo@{version}.yaml").write_text(
+            f"name: demo\nversion: {version}\ncapability: a\n"
+            f"method: m\npatterns: [demo]\nsteps: []\nactive: true\n",
+            encoding="utf-8",
+        )
+    store = mgr.SkillStore(str(skills_dir))
+    conflicts = store._registry.active_conflicts()
+    assert conflicts.get("demo") == ["1.0.0", "1.0.1"]
+    # 冲突时取数值最大的版本，行为确定（不再依赖目录遍历顺序）
+    assert store.get_by_name("demo").version == "1.0.1"
