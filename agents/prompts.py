@@ -73,7 +73,7 @@ def facts_block() -> str:
         if not session_id:
             return ""
         return build_facts_block(session_id)
-    except Exception:
+    except (ImportError, OSError, ValueError):
         return ""
 
 

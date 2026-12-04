@@ -105,7 +105,7 @@ def session_start_time() -> float:
         from core.exec_context import get_exec_context
 
         session_id = get_exec_context().session_id or ""
-    except Exception:
+    except (ImportError, AttributeError):
         return 0.0
     match = re.match(r"^s-(\d{10,})-", session_id)
     if not match:

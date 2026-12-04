@@ -591,7 +591,7 @@ class PythonExecTool(Tool):
             session_id = get_exec_context().session_id
             if session_id:
                 record_from_code(code, session_id)
-        except Exception:
+        except (ImportError, OSError, ValueError):
             return
 
     async def execute(self, **kwargs) -> ToolResult:

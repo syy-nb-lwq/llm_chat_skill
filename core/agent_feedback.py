@@ -130,7 +130,7 @@ class FeedbackMixin:
                     f"失败工具={failed}",
                 )
             return check.annotated
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             downgrade(exc, where='core/agent.py')
             return ans
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -56,7 +57,7 @@ def _workspace_root() -> Path:
         from tools.script_writer import workspace_dir
 
         return Path(workspace_dir())
-    except Exception:
+    except (ImportError, OSError):
         return Path(__file__).resolve().parent.parent / "memory" / "workspace"
 
 
@@ -177,7 +178,7 @@ def facts_from_session(session_id: str) -> Dict[str, str]:
 
         store = get_session_memory_store()
         messages = store.get_messages(session_id, limit=60)
-    except Exception:
+    except (ImportError, OSError, ValueError, sqlite3.Error):
         return {}
     return facts_from_messages(messages)
 
