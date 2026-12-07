@@ -326,8 +326,16 @@ class WsService {
   }
 
   // 公开 API
-  chat(message) {
-    this._publish(`chat/${this.clientId}`, { content: message })
+  /**
+   * 发一条用户消息。
+   *
+   * `images` 是这一轮的图片（只放路径，不放 base64）—— 后端把文件读出来
+   * 转成 OpenAI 兼容的 image_url content，规划层和回答层都能看见图。
+   */
+  chat(message, images = []) {
+    const payload = { content: message }
+    if (images && images.length) payload.images = images
+    this._publish(`chat/${this.clientId}`, payload)
   }
 
   /**

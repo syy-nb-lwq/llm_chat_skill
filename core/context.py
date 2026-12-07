@@ -44,6 +44,12 @@ class Message:
     #: 本轮执行的工具计划。跟着助手消息一起落库 —— 会话恢复后才知道
     #: "上一轮调了哪些工具"(重试要用)。
     tool_tasks: Optional[List[Dict]] = None
+    #: 本条消息附带的图片（用户粘的图）。
+    #:
+    #: **只存路径与文件名，绝不存 base64** —— 一张图的 base64 是 1.3MB，
+    #: 存进会话库会把库撑爆，进提示词会把上下文预算撑爆。真正的图片数据
+    #: 在拼 LLM 消息的那一刻才从磁盘读（见 `core/image_payload.py`）。
+    images: Optional[List[Dict]] = None
     timestamp: str = field(default_factory=_now_iso)
     seq: int = 0  # 会话内绝对序号(落库后由 sink 回填);0 = 未落库
 
@@ -88,6 +94,7 @@ class Context:
         role: str,
         content: str,
         tool_tasks: Optional[List[Dict]] = None,
+        images: Optional[List[Dict]] = None,
     ) -> Message:
         """追加一条消息,并交给 sink 落库。
 
@@ -95,8 +102,14 @@ class Context:
             role: ``user`` / ``assistant``
             content: 消息正文
             tool_tasks: 本轮执行的工具计划(可选,会随消息一起落库)
+            images: 本条消息附带的图片(可选,**只放路径**,见 ``Message.images``)
         """
-        msg = Message(role=role, content=content, tool_tasks=tool_tasks)
+        msg = Message(
+            role=role,
+            content=content,
+            tool_tasks=tool_tasks,
+            images=list(images) if images else None,
+        )
         self.messages.append(msg)
         self._persist(msg)
         return msg
@@ -113,8 +126,10 @@ class Context:
         except Exception as exc:
             _logger.warning("Context", f"消息落库失败(已忽略,对话不受影响): {exc}")
 
-    def add_user_message(self, content: str) -> Message:
-        return self.add_message("user", content)
+    def add_user_message(
+        self, content: str, images: Optional[List[Dict]] = None
+    ) -> Message:
+        return self.add_message("user", content, images=images)
 
     def add_assistant_message(
         self,
@@ -227,7 +242,17 @@ class Context:
             {"role": "system", "content": s} for s in self.system_messages
         ]
         for msg in msgs:
-            result.append({"role": msg.role, "content": msg.content})
+            content = msg.content
+            # 历史轮次里的图片：只留文字占位。
+            # 真图只在**当轮**以多模态形式给模型（拼消息时读磁盘）——
+            # 否则每一轮都带图，上下文预算和 token 都会被吃光。
+            if msg.images:
+                from core.image_payload import images_placeholder
+
+                placeholder = images_placeholder(msg.images)
+                if placeholder:
+                    content = f"{content}\n{placeholder}".strip()
+            result.append({"role": msg.role, "content": content})
         return result
 
     def to_llm_messages(

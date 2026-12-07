@@ -380,7 +380,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         # 会话过长时先滚动一次摘要(原文不删除,只是给 LLM 一个压缩视图)
         await self._maybe_rollup()
 
-        self.context.add_user_message(user_input)
+        self.context.add_user_message(user_input, images=tc.images)
         self.logger.info("Agent", f"INPUT: {user_input[:50]}")
 
         # 用户画像与能力清单:每轮取一次,规划与回答生成共用同一份
@@ -487,6 +487,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         trace,
         turn_start: float,
         emit,
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """流式生成回答，同时记录「首 token 延迟」与「生成长度」。"""
         from core.trace import STAGE_FIRST_TOKEN, STAGE_GENERATE
@@ -504,6 +505,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
             profile_block=profile_block,
             capability_block=capability_block,
             goal_note=goal_note,
+            images=images,
         ):
             for safe in answer_filter.feed(d):
                 if not safe:
@@ -520,22 +522,35 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
             trace.since(STAGE_GENERATE, gen_start)
         return self._ensure_answer("".join(buf))
 
+    def _new_turn_context(
+        self,
+        user_input: str,
+        images: Optional[List[Dict[str, Any]]],
+    ) -> TurnContext:
+        """建本轮的 TurnContext（`handle` 只做编排，不在这里拼参数）。"""
+        return TurnContext(
+            user_input=user_input,
+            start=time.time(),
+            turn_start=time.perf_counter(),
+            images=list(images or []),
+        )
+
     async def handle(
         self,
         user_input: str,
         on_event: Optional[Callable] = None,
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """跑一轮对话。
 
         这里只表达"这一轮怎么走"：准备 → 规划 → 分流 → 执行 → 生成 → 落库 → 收尾。
         每一步的实现都在对应的 stage 方法里，跨 stage 的状态全在 `TurnContext` 上 ——
         不再靠闭包捕获十几个局部变量（那正是它以前拆不动的原因）。
+
+        `images` 是用户这一轮粘进来的图片（只放路径）。规划和回答两层都会
+        把它转成多模态 content —— 规划层要"看得见图"才知道该调什么工具。
         """
-        tc = TurnContext(
-            user_input=user_input,
-            start=time.time(),
-            turn_start=time.perf_counter(),
-        )
+        tc = self._new_turn_context(user_input, images)
         # `_begin_turn` 也必须在 try 内 —— 它会设置 exec context token、
         # 创建工作记忆。若它抛异常而 finally 没跑，这些副作用就泄漏到下一轮。
         try:

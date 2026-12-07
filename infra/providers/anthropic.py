@@ -1,8 +1,28 @@
 """Anthropic Provider (Claude)"""
-from typing import List, Dict, Optional, AsyncIterator
+from typing import List, Dict, Optional, AsyncIterator, Union
 import anthropic
 
 from infra.providers.base import BaseProvider, ChatDelta
+
+
+def _data_url_to_image_block(url: str) -> Optional[Dict]:
+    """`data:image/png;base64,xxx` → Anthropic 的图片块。
+
+    Anthropic 不认 OpenAI 的 `image_url` 段，它要的是
+    `{"type":"image","source":{"type":"base64","media_type":...,"data":...}}`。
+    两种 provider 的图片格式不通用 —— 不转换的话，OpenAI 兼容端点上好好的
+    多模态请求，到 Anthropic 这里会直接 400。
+    """
+    if not url or not url.startswith("data:"):
+        raise ValueError("Anthropic provider 只支持 base64 data URL 的图片")
+    head, sep, payload = url.partition(",")
+    if not sep or "base64" not in head:
+        raise ValueError("Anthropic provider 只支持 base64 data URL 的图片")
+    media_type = head[len("data:"):].split(";")[0] or "image/png"
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": media_type, "data": payload},
+    }
 
 
 class AnthropicProvider(BaseProvider):
@@ -20,6 +40,28 @@ class AnthropicProvider(BaseProvider):
         self.default_model = default_model
         self.max_tokens = max_tokens
 
+    def _convert_content(self, content) -> Union[str, List[Dict]]:
+        """OpenAI 的 content（字符串或 content 数组）→ Anthropic 的 content。
+
+        字符串原样返回（绝大多数消息都是它）；content 数组则逐段翻译：
+        text 段照搬，image_url 段换成 Anthropic 的 base64 图片块。
+        """
+        if isinstance(content, str):
+            return content
+        blocks: List[Dict] = []
+        for part in content or []:
+            if not isinstance(part, dict):
+                continue
+            ptype = part.get("type")
+            if ptype == "text":
+                blocks.append({"type": "text", "text": part.get("text", "")})
+            elif ptype == "image_url":
+                url = (part.get("image_url") or {}).get("url", "")
+                block = _data_url_to_image_block(url)
+                if block:
+                    blocks.append(block)
+        return blocks
+
     def _convert_messages(self, messages: List[Dict[str, str]]) -> List[Dict[str, str]]:
         """OpenAI 格式转 Anthropic 格式"""
         converted = []
@@ -29,9 +71,15 @@ class AnthropicProvider(BaseProvider):
                 # Anthropic 使用单独的 system 参数
                 continue
             elif role == "user":
-                converted.append({"role": "user", "content": msg.get("content", "")})
+                converted.append({
+                    "role": "user",
+                    "content": self._convert_content(msg.get("content", "")),
+                })
             elif role == "assistant":
-                converted.append({"role": "assistant", "content": msg.get("content", "")})
+                converted.append({
+                    "role": "assistant",
+                    "content": self._convert_content(msg.get("content", "")),
+                })
         return converted
 
     async def chat(
@@ -53,7 +101,11 @@ class AnthropicProvider(BaseProvider):
             if msg.get("role") == "system":
                 system = msg.get("content", "")
             else:
-                converted_messages.append(msg)
+                # 多模态消息（content 是数组）必须转成 Anthropic 的块格式
+                converted_messages.append({
+                    "role": msg.get("role", "user"),
+                    "content": self._convert_content(msg.get("content", "")),
+                })
 
         resp = await self.client.messages.create(
             model=model,
@@ -84,7 +136,11 @@ class AnthropicProvider(BaseProvider):
             if msg.get("role") == "system":
                 system = msg.get("content", "")
             else:
-                converted_messages.append(msg)
+                # 多模态消息（content 是数组）必须转成 Anthropic 的块格式
+                converted_messages.append({
+                    "role": msg.get("role", "user"),
+                    "content": self._convert_content(msg.get("content", "")),
+                })
 
         async with self.client.messages.stream(
             model=model,

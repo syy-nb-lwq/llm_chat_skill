@@ -366,12 +366,13 @@ export default {
       setTimeout(() => { this.recentLearned = null }, 4000)
     },
 
-    onSend(text) {
-      this.messages.push({ role: 'user', content: text })
+    onSend(text, images) {
+      // images: 用户这一轮粘贴/上传的图片（只放路径，base64 由后端读文件时现拼）
+      this.messages.push({ role: 'user', content: text, images: images || [] })
       this.pendingIndex = -1
       this.turnInFlight = true
       this.startTurn('')
-      wsService.chat(text)
+      wsService.chat(text, images)
     },
 
     // ===== 会话列表 =====

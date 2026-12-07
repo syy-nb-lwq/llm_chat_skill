@@ -128,9 +128,10 @@ class BaseAgent(ABC):
         output_schema: Optional[Dict] = None,
         temperature: Optional[float] = None,
         retries: int = 3,
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> Any:
         """单轮 LLM 调用"""
-        messages = self._build_messages(user_prompt)
+        messages = self._build_messages(user_prompt, images=images)
         last_err = None
         for attempt in range(1, retries + 1):
             self.logger.info(self.name, f"LLM 请求 (尝试 {attempt}/{retries})")
@@ -153,9 +154,16 @@ class BaseAgent(ABC):
             self.logger.warning(self.name, f"{last_err},重试 ({attempt}/{retries})")
         raise ValueError(f"{self.name}: 重试 {retries} 次仍无法产出符合 schema 的输出: {last_err}")
 
-    def _build_messages(self, user_prompt: str) -> List[Dict[str, str]]:
-        """system(+soul) + user。流式与非流式共用，保证两条路径喂的是同一份提示词。"""
-        messages: List[Dict[str, str]] = []
+    def _build_messages(
+        self, user_prompt: str, *, images: Optional[List[Dict[str, Any]]] = None
+    ) -> List[Dict[str, Any]]:
+        """system(+soul) + user。流式与非流式共用，保证两条路径喂的是同一份提示词。
+
+        `images` 非空时，user 消息的 content 变成 **OpenAI 兼容的 content 数组**
+        （text 段 + image_url 段）—— 这就是"模型能看图"的全部改动。
+        没有图时仍是普通字符串，行为与以前完全一样。
+        """
+        messages: List[Dict[str, Any]] = []
 
         # 添加 Soul prompt (如果启用)
         soul_prompt = self.get_soul_prompt()
@@ -171,11 +179,22 @@ class BaseAgent(ABC):
             else:
                 messages.append({"role": "system", "content": system})
 
-        messages.append({"role": "user", "content": user_prompt})
+        if images:
+            from core.image_payload import build_content_parts
+
+            messages.append({"role": "user", "content": build_content_parts(user_prompt, images)})
+        else:
+            messages.append({"role": "user", "content": user_prompt})
         return messages
 
-    async def think_json(self, user_prompt: str, schema: Dict) -> Dict:
-        return await self.think(user_prompt, output_schema=schema)
+    async def think_json(
+        self,
+        user_prompt: str,
+        schema: Dict,
+        *,
+        images: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict:
+        return await self.think(user_prompt, output_schema=schema, images=images)
 
     async def think_json_stream(
         self,
@@ -183,6 +202,7 @@ class BaseAgent(ABC):
         schema: Dict,
         *,
         on_task: Optional[Callable[[Dict], None]] = None,
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict:
         """流式版的 `think_json`：**边生成边解析**。
 
@@ -197,7 +217,7 @@ class BaseAgent(ABC):
         """
         from core.stream_json import JsonStreamParser
 
-        messages = self._build_messages(user_prompt)
+        messages = self._build_messages(user_prompt, images=images)
         parser = JsonStreamParser()
         self.logger.info(self.name, "LLM 请求 (流式)")
         stream = await self.llm.chat(messages, stream=True)

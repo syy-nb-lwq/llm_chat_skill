@@ -13,6 +13,7 @@ from core.events import (
     EV_PONG,
     EV_RESET_ACK,
 )
+from core.image_payload import MAX_IMAGES_PER_TURN
 from infra.logger import get_logger
 
 
@@ -186,7 +187,16 @@ async def dispatcher(subscription, data: Any):
                 session_id=identity.session_id,
             )
             user_input = (data or {}).get("content", "")
-            if not user_input.strip():
+            # 用户粘进来的图片（只放路径）。走**多模态通道**：规划和回答
+            # 两层都会把它转成 image content 给模型看。
+            images = (data or {}).get("images") or []
+            if not isinstance(images, list):
+                images = []
+            images = [
+                img for img in images
+                if isinstance(img, dict) and img.get("path")
+            ][:MAX_IMAGES_PER_TURN]
+            if not user_input.strip() and not images:
                 await push_event(conn_id, EV_ERROR, {"message": "content 为空"})
                 return
 
@@ -196,7 +206,7 @@ async def dispatcher(subscription, data: Any):
 
             async def run_turn() -> None:
                 try:
-                    await session.agent.handle(user_input, batcher.send)
+                    await session.agent.handle(user_input, batcher.send, images=images)
                 except Exception as exc:
                     # 这一轮在 Session 的 worker 里跑，dispatcher 的 try/except
                     # 已经兜不到了，必须就地报给前端

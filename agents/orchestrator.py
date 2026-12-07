@@ -1,5 +1,5 @@
 """Orchestrator Agent - 流转中枢:整合数据、生成回答"""
-from typing import Dict, List, Optional, AsyncIterator
+from typing import Any, Dict, List, Optional, AsyncIterator
 
 from core.agent_base import BaseAgent
 from core.context import Context
@@ -100,6 +100,7 @@ class OrchestratorAgent(BaseAgent):
         profile_block: str = "",
         capability_block: str = "",
         goal_note: str = "",
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> AsyncIterator[str]:
         """流式输出(逐 token)"""
         tool_data = self._format_tool_results(tool_results)
@@ -116,9 +117,15 @@ class OrchestratorAgent(BaseAgent):
         if goal_note:
             prompt = f"{prompt}\n\n{goal_note}"
 
+        if images:
+            from core.image_payload import build_content_parts
+
+            user_content: Any = build_content_parts(prompt, images)
+        else:
+            user_content = prompt
         async for token in self.llm.stream([
             {"role": "system", "content": self.system_prompt(profile_block, capability_block)},
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": user_content},
         ]):
             yield token
 

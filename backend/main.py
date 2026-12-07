@@ -1239,6 +1239,28 @@ _UPLOAD_ROOT = Path(__file__).parent.parent / "memory" / "uploads"
 #: 单个文件上限。文档类够用；再大就超出"贴进来读一读"的范畴了
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
+#: 图片的扩展名白名单。
+#:
+#: 图片走的是**多模态通道**（直接进 LLM 的 image_url），不走 read_document
+#: —— 文档是"读文字"，图片是"让模型看"。
+IMAGE_SUFFIXES: set[str] = {
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp",
+}
+
+#: 图片的 mime 映射（data URL 要用）
+IMAGE_MIME: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+
+#: 单张图片上限。图片会 base64 进请求体（1.33 倍膨胀），而且要算 token
+#: —— 太大既慢又贵。8MB 足够手机截图/相机原图之外的所有场景。
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
 
 def _safe_upload_name(raw: str) -> str:
     """把客户端给的文件名压成一个安全的 basename。
@@ -1295,10 +1317,14 @@ async def upload_file(
     file: UploadFile = File(...),
     session_id: str = Form(""),
 ):
-    """接收一个文档，落到上传区，返回后端可读的绝对路径。
+    """接收一个文件（文档或图片），落到上传区，返回后端可读的绝对路径。
 
-    返回的 `path` 会被前端拼进用户消息里（`【已上传文件】` 段），
-    Agent 的规划器看到路径就能直接调 `read_document` —— 不需要额外协议。
+    两条通道，返回值里的 `kind` 区分：
+
+    - `document` → `path` 会被前端拼进用户消息（`【已上传文件】` 段），
+      Agent 的规划器看到路径就能直接调 `read_document`；
+    - `image` → 前端把它单独放进消息的 `images` 字段，**直接以多模态
+      content 传给模型**（用户粘图的诉求）。
     """
     _resolve_artifact_user(request)  # 与产物接口同一套（本地单用户，恒通过）
 
@@ -1306,26 +1332,29 @@ async def upload_file(
 
     name = _safe_upload_name(file.filename or "")
     suffix = Path(name).suffix.lower()
+    is_image = suffix in IMAGE_SUFFIXES
 
     # 白名单挡在落盘之前：不要让"读不了的东西"先占到磁盘
-    if suffix not in SUPPORTED_SUFFIXES:
+    if not is_image and suffix not in SUPPORTED_SUFFIXES:
         raise HTTPException(
             status_code=415,
             detail=(
                 f"不支持的文件类型: {suffix or '(无扩展名)'}。"
-                f"可读的格式: {', '.join(sorted(SUPPORTED_SUFFIXES))}。"
-                "（图片、音视频暂不支持）"
+                f"可读的格式: {', '.join(sorted(SUPPORTED_SUFFIXES))}；"
+                f"图片: {', '.join(sorted(IMAGE_SUFFIXES))}。"
+                "（音视频暂不支持）"
             ),
         )
 
+    limit = MAX_IMAGE_BYTES if is_image else MAX_UPLOAD_BYTES
     # 多读 1 字节用来判断是否超限（比先 stat 再 read 更可靠：分块上传没有 Content-Length）
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    data = await file.read(limit + 1)
     if not data:
         raise HTTPException(status_code=400, detail="文件是空的")
-    if len(data) > MAX_UPLOAD_BYTES:
+    if len(data) > limit:
         raise HTTPException(
             status_code=413,
-            detail=f"文件超过 {MAX_UPLOAD_BYTES // 1024 // 1024} MB 上限",
+            detail=f"文件超过 {limit // 1024 // 1024} MB 上限",
         )
 
     folder = _UPLOAD_ROOT / _safe_upload_folder(session_id)
@@ -1344,8 +1373,8 @@ async def upload_file(
     # 扩展名不可全信（`a.docx` 可能根本不是 OOXML）。这里只做**轻量探测**：
     # detect_format 只读文件头，不解析正文，几十毫秒的事 —— 但能在用户点下
     # "发送"之前就告诉他"这个文件其实读不了"，而不是等 agent 报错。
-    fmt = detect_format(target)
-    readable = fmt != "unknown"
+    fmt = detect_format(target) if not is_image else "image"
+    readable = True if is_image else fmt != "unknown"
     hint = ""
     if not readable:
         hint = (
@@ -1365,8 +1394,47 @@ async def upload_file(
         "format": fmt,
         "readable": readable,
         "hint": hint,
+        "kind": "image" if is_image else "document",
+        "mime": IMAGE_MIME.get(suffix, "") if is_image else "",
         "session_id": folder.name,
+        # 图片的预览地址（前端气泡里的缩略图）。文档不给 —— 预览口只放图片。
+        "url": f"/api/uploads/{folder.name}/{target.name}" if is_image else "",
     }
+
+
+@app.get("/api/uploads/{session_id}/{name}")
+async def preview_upload(session_id: str, name: str, request: Request):
+    """预览已上传的图片（前端气泡里的缩略图）。
+
+    只放行**图片**，且必须落在上传区目录内：
+    - `session_id` / `name` 都不允许带路径分隔符，挡掉 `../` 穿越；
+    - 再用 resolve 后的父目录复核一次（软链也挡）；
+    - 扩展名不在图片白名单里直接 415（文档不该被当成图片回显）。
+    """
+    _resolve_artifact_user(request)
+
+    for part in (session_id, name):
+        if not part or "/" in part or "\\" in part or ".." in part:
+            raise HTTPException(status_code=400, detail="文件名不合法")
+
+    suffix = Path(name).suffix.lower()
+    if suffix not in IMAGE_SUFFIXES:
+        raise HTTPException(status_code=415, detail="只支持预览图片")
+
+    try:
+        root = _UPLOAD_ROOT.resolve()
+        target = (_UPLOAD_ROOT / session_id / name).resolve()
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail=f"文件不存在: {exc}")
+
+    if root not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    return FileResponse(
+        path=str(target),
+        media_type=IMAGE_MIME.get(suffix, "image/png"),
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 # ===== 用户画像面板(A-09 / U-04)=====

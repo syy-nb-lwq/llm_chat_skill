@@ -4,6 +4,23 @@
       <div v-for="(msg, index) in rendered" :key="index" class="message" :class="msg.role">
         <div v-if="msg.html" class="message-content" v-html="msg.html"></div>
         <!--
+          用户粘贴的图片:气泡下方一排缩略图。
+          图片走的是**多模态通道**(直接进 LLM 的 image_url),不走【已上传文件】文本块。
+        -->
+        <div v-if="msg.images && msg.images.length" class="message-images">
+          <a
+            v-for="im in msg.images"
+            :key="im.path"
+            class="msg-image"
+            :href="imageUrl(im)"
+            target="_blank"
+            rel="noopener"
+            :title="im.name"
+          >
+            <img :src="imageUrl(im)" :alt="im.name" />
+          </a>
+        </div>
+        <!--
           用户上传的文件:气泡下方一行 chip。
           正文里的「【已上传文件】」段被 parseMessage 拆出来了 ——
           那段是给 Agent 看的路径清单，直接摊在气泡里又长又难看。
@@ -80,7 +97,8 @@
            早传早报错（格式不支持 / 超限），不用等到 agent 那边才炸。 -->
       <div v-if="attachments.length || uploading || uploadError" class="attach-tray">
         <div v-for="(a, i) in attachments" :key="a.path" class="attach-chip">
-          <span class="attach-icon">{{ fileIcon(a.name) }}</span>
+          <img v-if="a.kind === 'image' && a.url" class="attach-thumb" :src="imageUrl(a)" :alt="a.name" />
+          <span v-else class="attach-icon">{{ fileIcon(a.name) }}</span>
           <span class="attach-name" :title="a.path">{{ a.name }}</span>
           <span class="attach-size">{{ formatSize(a.size) }}</span>
           <button class="attach-del" title="移除" @click="removeAttachment(i)">✕</button>
@@ -101,7 +119,7 @@
         <button
           class="attach-btn"
           :disabled="!connected || uploading"
-          :title="`上传文档（${ACCEPT_HINT}）`"
+          :title="`上传文件（${ACCEPT_HINT}）`"
           @click="pickFiles"
         >📎</button>
         <input
@@ -115,7 +133,8 @@
         <input
           v-model="inputMessage"
           @keyup.enter="sendMessage"
-          :placeholder="attachments.length ? '说说要拿这些文件做什么…' : '输入任务...'"
+          @paste="onPaste"
+          :placeholder="attachments.length ? '说说要拿这些文件做什么…' : '输入任务...（可直接粘贴截图）'"
           :disabled="!connected"
         />
         <button @click="sendMessage" :disabled="!connected || (!inputMessage.trim() && !attachments.length)">发送</button>
@@ -141,14 +160,31 @@ import MarkdownIt from 'markdown-it'
 import { apiUrl, uploadApi } from '../api/client'
 import { wsService } from '../websocket'
 
-//: 可上传的扩展名 —— 必须与后端 tools/document.py 的 SUPPORTED_SUFFIXES 对齐。
+//: 可上传的扩展名 —— 文档部分必须与后端 tools/document.py 的 SUPPORTED_SUFFIXES 对齐。
 //: 多写一个只是让文件选择框更宽松，服务端仍会拒；少写一个用户就选不到。
+//: 图片部分必须与后端 backend/main.py 的 IMAGE_SUFFIXES 对齐 ——
+//: 图片走的是多模态通道（直接进 LLM），不是 read_document。
 const ACCEPT = [
   '.docx', '.xlsx', '.xlsm', '.pptx', '.pdf',
   '.md', '.markdown', '.txt', '.csv', '.html', '.htm', '.json', '.xml', '.log',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp',
 ].join(',')
 
-const ACCEPT_HINT = 'pdf / docx / xlsx / pptx / md / txt / csv…'
+const ACCEPT_HINT = 'pdf / docx / xlsx / pptx / md / txt / csv… / 图片'
+
+//: 粘贴图片时浏览器给的 MIME → 落盘扩展名。
+//: 剪贴板里的图片常常只有 MIME 没有文件名（"image.png"），后端按扩展名判类型，
+//: 这里必须自己补一个扩展名，否则上传会被当"无扩展名"拒掉。
+const MIME_EXT = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/bmp': 'bmp',
+}
+
+//: 单轮最多带几张图（与后端 core/image_payload.py 的 MAX_IMAGES_PER_TURN 对齐）。
+const MAX_IMAGES = 4
 
 //: 附件清单在消息正文里的分节标记。
 //:
@@ -161,6 +197,7 @@ const FILE_ICONS = {
   pdf: '📕', docx: '📄', xlsx: '📊', xlsm: '📊', pptx: '📽',
   md: '📝', markdown: '📝', txt: '📄', csv: '📊',
   json: '🧾', xml: '🧾', html: '🌐', htm: '🌐', log: '📄',
+  png: '🖼', jpg: '🖼', jpeg: '🖼', gif: '🖼', webp: '🖼', bmp: '🖼',
 }
 
 //: markdown 渲染结果缓存（模块级，不进响应式）。
@@ -301,7 +338,7 @@ export default {
         this.uploading = true
         try {
           const info = await uploadApi.send(file, this.sessionId)
-          if (!info.readable) {
+          if (info.kind !== 'image' && !info.readable) {
             // 能存但读不了（改了后缀的旧 .doc 之类）。这种文件附上去只会让
             // agent 白跑一次 read_document 再报错，直接挡在这一步。
             this.uploadError = `${info.name}：${info.hint || '这个格式读不了'}`
@@ -312,12 +349,53 @@ export default {
             path: info.path,
             size: info.size,
             format: info.format,
+            // 图片与文档是两条完全不同的通道：图片走多模态，文档走路径清单
+            kind: info.kind === 'image' ? 'image' : 'document',
+            mime: info.mime || '',
+            url: info.url || '',
           })
         } catch (err) {
           this.uploadError = `${file.name}：${err.message || err}`
         } finally {
           this.uploading = false
         }
+      }
+    },
+
+    /**
+     * 粘贴图片（截图、复制网页图片、QQ/微信截图…）。
+     *
+     * 剪贴板里的图片是 `clipboardData.items` 里的 image 项，不是文件项 ——
+     * 没有文件名，也没有扩展名，所以要先自己造一个带扩展名的 File，
+     * 否则后端按扩展名判类型时会当成"无扩展名"拒掉。
+     */
+    onPaste(event) {
+      if (!this.connected || this.uploading) return
+      const items = (event.clipboardData && event.clipboardData.items) || []
+      const files = []
+      for (const item of items) {
+        if (!item.type || !item.type.startsWith('image/')) continue
+        const file = item.getAsFile && item.getAsFile()
+        if (!file) continue
+        files.push(this._renamePasted(file))
+      }
+      if (!files.length) return
+      // 只有"纯图片"才拦下默认粘贴：剪贴板里同时有文字时（比如从网页复制
+      // 带文字的图），文字还得照常贴进去，不能被吞掉。
+      const text = (event.clipboardData && event.clipboardData.getData('text/plain')) || ''
+      if (!text.trim()) event.preventDefault()
+      this.uploadFiles(files)
+    },
+
+    /** 给剪贴板图片补一个带扩展名的文件名 */
+    _renamePasted(file) {
+      const ext = MIME_EXT[file.type] || 'png'
+      const name = `paste-${Date.now()}.${ext}`
+      try {
+        return new File([file], name, { type: file.type })
+      } catch (e) {
+        // 老浏览器没有 File 构造器 —— 退回原 File（多半没有扩展名，会被后端拒）
+        return file
       }
     },
 
@@ -354,6 +432,14 @@ export default {
       return apiUrl(base, download ? { download: true } : {})
     },
 
+    /** 上传图片的预览地址（后端上传接口随路径一起给回来的） */
+    imageUrl(image) {
+      const base = (image && image.url) || ''
+      if (!base) return ''
+      if (/^https?:\/\//i.test(base)) return base
+      return apiUrl(base)
+    },
+
     formatSize(bytes) {
       const n = Number(bytes) || 0
       if (n < 1024) return `${n} B`
@@ -368,7 +454,15 @@ export default {
       const files = this.attachments
       // 只传文件不写字也允许发 —— "帮我看看"这种话本来就可以省
       if ((!msg && !files.length) || !this.connected || this.uploading) return
-      this.$emit('send', this.composeContent(msg, files))
+      // 图片与文档是两条完全不同的通道：
+      //   文档 → 正文里的【已上传文件】路径清单（规划器看到路径就能调 read_document）
+      //   图片 → messages.images（多模态，直接以 image_url 进 LLM）
+      const docs = files.filter((a) => a.kind !== 'image')
+      const images = files
+        .filter((a) => a.kind === 'image')
+        .slice(0, MAX_IMAGES)
+        .map((a) => ({ path: a.path, name: a.name, mime: a.mime || '', url: a.url || '' }))
+      this.$emit('send', this.composeContent(msg, docs), images)
       this.inputMessage = ''
       this.attachments = []
       this.uploadError = ''
@@ -494,6 +588,35 @@ export default {
 .fb-done {
   font-size: 11px;
   color: rgba(255, 255, 255, 0.45);
+}
+/* 用户粘贴的图片（气泡下方一排缩略图） */
+.message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  max-width: 75%;
+}
+.msg-image {
+  display: inline-block;
+  line-height: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.msg-image img {
+  width: 120px;
+  height: 120px;
+  object-fit: cover;
+  display: block;
+}
+/* 附件托盘里的图片缩略图 */
+.attach-thumb {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
 }
 /* 上传的附件（气泡下方一行 chip） */
 .message-files {

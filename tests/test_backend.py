@@ -374,7 +374,7 @@ def test_websocket_init_and_ping_via_client():
 
             original_handle = Agent.handle
 
-            async def stub_handle(self, user_input, on_event=None):
+            async def stub_handle(self, user_input, on_event=None, images=None):
                 if on_event is not None:
                     res = on_event("message_final", {"content": "echo"})
                     if asyncio.iscoroutine(res):

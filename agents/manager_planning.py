@@ -161,6 +161,7 @@ class ManagerPlanningMixin:
         allowed_skills: Optional[List[str]] = None,
         context_blocks: Optional[List[Dict[str, Any]]] = None,
         constraint_block: str = "",
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[PlanResult]:
         """L2 规划层（受限版入口）。
 
@@ -182,6 +183,7 @@ class ManagerPlanningMixin:
                 profile_block=profile_block,
                 prior_findings=prior_findings,
                 constraint_block=constraint_block,
+                images=images,
             )
         finally:
             for token in reversed(tokens):
@@ -199,6 +201,7 @@ class ManagerPlanningMixin:
         profile_block: str = "",
         prior_findings: str = "",
         constraint_block: str = "",
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[PlanResult]:
         """L2 规划层:规划要调哪些工具、用哪个技能。
 
@@ -217,6 +220,7 @@ class ManagerPlanningMixin:
             profile_block=profile_block,
             prior_findings=prior_findings,
             constraint_block=constraint_block,
+            images=images,
         )
         if llm_plan is None:
             return PlanResult(
@@ -231,7 +235,13 @@ class ManagerPlanningMixin:
             llm_plan, enriched_input=enriched_input, intent_hint=intent_hint
         )
 
-    async def _think_plan_json(self, prompt: str, schema: Dict) -> Dict:
+    async def _think_plan_json(
+        self,
+        prompt: str,
+        schema: Dict,
+        *,
+        images: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict:
         """规划调用：优先流式（可早停 / 截断可救），失败退回普通调用。
 
         两条路径喂的是同一份 messages（`BaseAgent._build_messages`），
@@ -245,13 +255,13 @@ class ManagerPlanningMixin:
 
         if getattr(config, "planner_stream_enabled", True):
             try:
-                return await self.think_json_stream(prompt, schema)
+                return await self.think_json_stream(prompt, schema, images=images)
             except Exception as exc:
                 downgrade(exc, where="agents/manager_planning.py::_think_plan_json")
                 self.logger.warning(
                     "Manager", f"流式规划失败，退回普通调用: {exc}"
                 )
-        return await self.think_json(prompt, schema)
+        return await self.think_json(prompt, schema, images=images)
 
     async def _ask_planner(
         self,
@@ -263,6 +273,7 @@ class ManagerPlanningMixin:
         profile_block: str,
         prior_findings: str,
         constraint_block: str = "",
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[str, Optional[Dict[str, Any]], str]:
         """拼提示词、调规划模型。
 
@@ -300,7 +311,9 @@ class ManagerPlanningMixin:
                 tail = self._plan_tail()
                 if tail:
                     prompt = f"{prompt}\n\n{tail}"
-                llm_plan = await self._think_plan_json(prompt, self.plan_schema)
+                llm_plan = await self._think_plan_json(
+                    prompt, self.plan_schema, images=images
+                )
             finally:
                 _current_planning_input.reset(_plan_token)
         except Exception as e:

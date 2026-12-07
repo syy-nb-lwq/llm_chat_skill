@@ -37,6 +37,7 @@ class TurnPipelineMixin:
             self.context,
             session_id=self.session_id,
             profile_block=tc.profile_block,
+            images=tc.images,
         )
         tc.plan = plan
 
@@ -212,6 +213,7 @@ class TurnPipelineMixin:
         try:
             ans = await self._stream_answer(
                 tc.user_input, tc.tool_results, tc.skill,
+                images=tc.images,
                 profile_block=tc.profile_block,
                 capability_block=tc.capability_block,
                 goal_note=goal_note,

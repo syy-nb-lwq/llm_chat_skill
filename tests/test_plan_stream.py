@@ -116,7 +116,7 @@ async def test_manager_falls_back_to_non_stream(monkeypatch):
     async def boom(*a, **kw):
         raise ValueError("流式挂了")
 
-    async def plain(prompt, schema):
+    async def plain(prompt, schema, **kw):
         return {"tool_tasks": []}
 
     monkeypatch.setattr(mgr, "think_json_stream", boom)
@@ -137,7 +137,7 @@ async def test_manager_uses_stream_when_enabled(monkeypatch):
     mgr.logger = get_logger()
     called = {}
 
-    async def stream(prompt, schema):
+    async def stream(prompt, schema, **kw):
         called["stream"] = True
         return {"tool_tasks": [{"type": "t", "params": {}}]}
 

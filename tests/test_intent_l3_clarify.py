@@ -366,7 +366,7 @@ def _fake_plan(intent):
     from agents.manager import PlanResult
 
     async def _plan(
-        user_input, context=None, session_id="", profile_block=""
+        user_input, context=None, session_id="", profile_block="", **kw
     ):
         return PlanResult(
             intent=intent,

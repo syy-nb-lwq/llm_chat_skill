@@ -38,6 +38,10 @@ class TurnContext:
     #: `perf_counter` 起点，用于 trace 的分阶段耗时（不能用 wall clock 混算）
     turn_start: float
 
+    #: 本轮附带的图片（用户粘的图）。**只放路径**，真图在拼 LLM 消息时读磁盘。
+    #: 规划和回答两层都要带图 —— 规划层要"看得见图"才知道该调什么工具。
+    images: List[Dict[str, Any]] = field(default_factory=list)
+
     #: 事件派发器（同步闭包，内部把异步回调塞进 `pending_async` 串行执行）
     emit: Callable[[str, dict], None] = field(default=lambda event, payload: None)
     #: 待 drain 的异步回调队列。顺序即事件顺序，不允许并发执行

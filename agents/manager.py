@@ -115,6 +115,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         allowed_tools: Optional[List[str]] = None,
         allowed_skills: Optional[List[str]] = None,
         context_blocks: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> PlanResult:
         """分析用户输入,产出 PlanResult(三层编排)。
 
@@ -129,10 +130,6 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
 
         低置信时**不放弃**,而是带着 L1 的判断升级到 L2 兜底
         (宁可多调一次工具,也不要漏答)。
-
-        Args:
-            user_input: 本轮用户输入
-            context:    完整对话上下文(可选)
         """
         self.logger.info("Manager", "开始意图识别和任务规划")
 
@@ -144,6 +141,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
             "allowed_tools": allowed_tools,
             "allowed_skills": allowed_skills,
             "context_blocks": context_blocks,
+            "images": images,
         }
 
         # ===== L0 结构守卫(0 次 LLM) =====
@@ -233,6 +231,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         allowed_tools: Optional[List[str]] = None,
         allowed_skills: Optional[List[str]] = None,
         context_blocks: Optional[List[Dict[str, Any]]] = None,
+        images: Optional[List[Dict[str, Any]]] = None,
     ) -> PlanResult:
         """用户在做**状态断言**时，计划里必须有一步核实。
 
@@ -272,6 +271,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
             allowed_skills=allowed_skills,
             context_blocks=context_blocks,
             constraint_block=VERIFY_CONSTRAINT_BLOCK,
+            images=images,
         )
         if replanned is not None and replanned.tool_tasks:
             return replanned
