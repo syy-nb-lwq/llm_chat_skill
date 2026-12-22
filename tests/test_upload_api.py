@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def client():
-    from backend.main import app
+    from api.app import app
 
     return TestClient(app)
 
@@ -29,7 +29,7 @@ def client():
 @pytest.fixture
 def upload_root(tmp_path, monkeypatch):
     """把上传目录指到临时目录 —— 绝不能往真实 memory/ 里写测试文件。"""
-    import backend.main as main_mod
+    import api.routes.artifacts as main_mod
 
     root = tmp_path / "uploads"
     monkeypatch.setattr(main_mod, "_UPLOAD_ROOT", root)
@@ -84,7 +84,7 @@ def test_upload_rejects_empty_file(client, upload_root):
 
 
 def test_upload_rejects_oversized(client, upload_root, monkeypatch):
-    import backend.main as main_mod
+    import api.routes.artifacts as main_mod
 
     monkeypatch.setattr(main_mod, "MAX_UPLOAD_BYTES", 16)
     r = _post(client, "big.txt", b"x" * 100)
@@ -199,7 +199,7 @@ def test_delete_unknown_session_still_purges_orphan_uploads(
 
 def test_purge_never_touches_shared_default_dir(upload_root):
     """空 / 异常 session_id 会被归一化成 default —— 那个目录是共享的，绝不能删。"""
-    import backend.main as main_mod
+    import api.routes.artifacts as main_mod
 
     shared = upload_root / "default"
     shared.mkdir(parents=True)
@@ -214,7 +214,7 @@ def test_purge_never_touches_shared_default_dir(upload_root):
 
 def test_purge_is_scoped_to_uploads_root(upload_root, tmp_path):
     """归一化后的名字也不能跑到上传区外面去。"""
-    import backend.main as main_mod
+    import api.routes.artifacts as main_mod
 
     outside = tmp_path / "outside"
     outside.mkdir()

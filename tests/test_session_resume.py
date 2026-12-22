@@ -21,7 +21,7 @@ def patched_store(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_init_resumes_existing_session(patched_store):
-    from backend.session import SessionManager
+    from core.session import SessionManager
 
     mgr = SessionManager()
     first = await mgr.issue_identity("conn-1")
@@ -39,7 +39,7 @@ async def test_init_resumes_existing_session(patched_store):
 @pytest.mark.asyncio
 async def test_init_without_session_id_creates_new(patched_store):
     """不带 session_id → 新建会话。"""
-    from backend.session import SessionManager
+    from core.session import SessionManager
 
     mgr = SessionManager()
     ident = await mgr.issue_identity("conn-1")
@@ -49,7 +49,7 @@ async def test_init_without_session_id_creates_new(patched_store):
 @pytest.mark.asyncio
 async def test_session_content_survives_new_manager(patched_store):
     """换一个 SessionManager(相当于进程重启)后,内容仍在。"""
-    from backend.session import SessionManager
+    from core.session import SessionManager
     from core.agent import Agent
 
     mgr1 = SessionManager()

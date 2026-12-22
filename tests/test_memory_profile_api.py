@@ -19,7 +19,7 @@ def client_with_profile(tmp_path, monkeypatch):
     mdb.get_memory_db().clear_all()
     sm.reset_semantic_memory()
 
-    from backend.main import app
+    from api.app import app
     from fastapi.testclient import TestClient
 
     with TestClient(app) as c:

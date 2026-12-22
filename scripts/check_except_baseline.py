@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_FILE = ROOT / ".except_baseline"
 
 #: 统计范围：业务代码。测试里大量 fixture 用宽捕获，不纳入。
-DIRS = ["core", "agents", "tools", "backend", "infra"]
+DIRS = ["api", "core", "agents", "tools", "skills", "infra"]
 
 #: 只统计裸 `except Exception`（含 `as e`），不统计 `except (A, B)`
 NEEDLE = "except Exception"

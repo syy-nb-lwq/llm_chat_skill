@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 @pytest.fixture
 def client():
-    from backend.main import app
+    from api.app import app
 
     with TestClient(app) as test_client:
         yield test_client
@@ -120,13 +120,13 @@ def test_delete_specific_skill_version(client, tmp_path):
 
 
 def test_feature_toggle_round_trip(client, monkeypatch):
-    import backend.main as backend_main
+    from api import lifecycle as lifecycle_mod
 
-    async def noop():
+    async def noop(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(backend_main, "_start_reflect_loop", noop)
-    monkeypatch.setattr(backend_main, "_stop_reflect_loop", noop)
+    monkeypatch.setattr(lifecycle_mod, "start_reflect_loop", noop)
+    monkeypatch.setattr(lifecycle_mod, "stop_reflect_loop", noop)
 
     response = client.get("/api/features")
     assert response.status_code == 200
@@ -187,7 +187,8 @@ def test_approve_patch_persists_skill_method(client, tmp_path, monkeypatch):
     mgr.reset_skill_store()
     mgr._store = mgr.SkillStore(str(skills_dir))
     monkeypatch.setattr(memory_mod, "_memory_store", memory_store)
-    monkeypatch.setattr("backend.main.config.self_evolution_enabled", True)
+    from infra.config import config as cfg_obj
+    monkeypatch.setattr(cfg_obj, "self_evolution_enabled", True)
     try:
         response = client.post("/api/patches/patch_demo/approve")
         assert response.status_code == 200
@@ -248,7 +249,8 @@ def test_approve_patch_twice_returns_conflict(client, tmp_path, monkeypatch):
     mgr.reset_skill_store()
     mgr._store = mgr.SkillStore(str(skills_dir))
     monkeypatch.setattr(memory_mod, "_memory_store", memory_store)
-    monkeypatch.setattr("backend.main.config.self_evolution_enabled", True)
+    from infra.config import config as cfg_obj
+    monkeypatch.setattr(cfg_obj, "self_evolution_enabled", True)
     try:
         first = client.post("/api/patches/patch_twice/approve")
         assert first.status_code == 200
@@ -262,14 +264,14 @@ def test_approve_patch_twice_returns_conflict(client, tmp_path, monkeypatch):
 
 
 def test_startup_fails_fast_on_invalid_config(monkeypatch):
-    from backend.main import app
+    from api.app import app
     from infra.config import ConfigError
-    import backend.main as backend_main
+    from infra.config import config as config_obj
 
     def boom(self):
         raise ConfigError("boom")
 
-    monkeypatch.setattr(type(backend_main.config), "validate", boom)
+    monkeypatch.setattr(type(config_obj), "validate", boom)
     with pytest.raises(ConfigError):
         with TestClient(app):
             pass
@@ -288,14 +290,14 @@ def test_websocket_init_and_ping_via_client():
     import asyncio
     import time
     from unittest.mock import MagicMock
-    from backend.websocket_handler import dispatcher
-    from backend.session import sessions
+    from api.websocket import dispatcher
+    from core.session import sessions
 
     conn_id = f"test-cid-{int(time.time()*1000)}"
 
     async def _drive():
         # 1) 替换 push_event 为本地 mock
-        from backend import websocket_handler as wsh
+        from api import websocket as wsh
 
         captured: list = []
         original_push = wsh.push_event
@@ -419,7 +421,7 @@ async def test_push_event_times_out_instead_of_hanging(monkeypatch):
     fastapi-websocket-rpc 的 publish() 会等客户端回 ACK,
     而库默认**没有超时** —— 不兜底的话,客户端一挂,整轮事件投递就卡住。
     """
-    from backend import websocket_handler as wsh
+    from api import websocket as wsh
 
     async def hanging_publish(*args, **kwargs):
         await asyncio.sleep(3600)  # 永远不返回

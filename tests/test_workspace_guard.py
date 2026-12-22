@@ -284,12 +284,12 @@ async def test_write_script_default_dir_has_agent_level(workspace):
 
 @pytest.fixture
 def artifact_root(tmp_path, monkeypatch):
-    import backend.main as bm
+    import api.routes.artifacts as artifacts_mod
 
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(bm, "_ARTIFACT_ROOT", ws)
-    return bm, ws
+    monkeypatch.setattr(artifacts_mod, "_ARTIFACT_ROOT", ws)
+    return artifacts_mod, ws
 
 
 def test_download_rejects_draft_dir(artifact_root):
@@ -327,6 +327,8 @@ def test_list_skips_symlink_escape(artifact_root):
 
     from fastapi.testclient import TestClient
 
-    with TestClient(bm.app) as c:
+    from api.app import app
+
+    with TestClient(app) as c:
         data = c.get("/api/artifacts").json()
     assert "link.txt" not in {a["name"] for a in data["artifacts"]}

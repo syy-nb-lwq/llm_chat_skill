@@ -180,7 +180,7 @@ async def test_search_returns_clear_error_when_all_fail(monkeypatch):
 
 @pytest.fixture
 def client(tmp_path):
-    from backend.main import app
+    from api.app import app
     from fastapi.testclient import TestClient
 
     with TestClient(app) as c:

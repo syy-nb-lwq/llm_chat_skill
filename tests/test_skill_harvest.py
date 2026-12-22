@@ -646,9 +646,9 @@ def api_client(tmp_path, monkeypatch):
     store = SkillDraftStore(base_path=tmp_path / "drafts")
     monkeypatch.setattr(mod, "_draft_store", store)
 
-    import backend.main as bm
+    from api.app import app
 
-    with TestClient(bm.app) as c:
+    with TestClient(app) as c:
         yield c, store
 
 

@@ -111,7 +111,7 @@ def test_history_roundtrip_through_api(tmp_path, monkeypatch):
     store.append_message("s-e2e", "user", "记住数字 42")
     store.append_message("s-e2e", "assistant", "好的")
 
-    from backend.main import app
+    from api.app import app
     from fastapi.testclient import TestClient
 
     with TestClient(app) as c:

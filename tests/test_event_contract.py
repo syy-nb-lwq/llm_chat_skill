@@ -23,7 +23,7 @@ import pytest
 from core import events as ev_mod
 
 ROOT = Path(__file__).resolve().parent.parent
-BACKEND_DIRS = ["core", "agents", "tools", "backend"]
+BACKEND_DIRS = ["core", "agents", "tools", "skills", "api", "infra"]
 FRONTEND_SRC = ROOT / "frontend" / "src"
 EVENTS_JS = FRONTEND_SRC / "events.js"
 

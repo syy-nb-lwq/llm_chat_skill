@@ -284,12 +284,6 @@ def reset_singletons(monkeypatch, session_db_store, long_term_db, mem_store_base
         ),
     )
 
-    # 清理 backend/skills 残留文件
-    backend_skills = Path(__file__).parent.parent / "backend" / "skills"
-    if backend_skills.exists():
-        for f in backend_skills.glob("*.md"):
-            f.unlink()
-
     llm_mod.reset_llm_client()
     logger_mod.get_logger().__init__()
     skill_mod.reset_skill_store()

@@ -16,8 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from backend import session as session_mod
-from backend.session import Session, SessionManager
+from core import session as session_mod
+from core.session import Session, SessionManager
 
 
 class _StubAgent:
@@ -150,8 +150,8 @@ async def test_gc_disposes_only_unreferenced_sessions():
 @pytest.mark.asyncio
 async def test_dispatcher_returns_without_waiting_for_turn(monkeypatch):
     """回调必须"投递即返回"：否则一次长回答会卡住所有人的 ping/init。"""
-    from backend import websocket_handler as wsh
-    from backend.session import sessions
+    from api import websocket as wsh
+    from core.session import sessions
 
     async def slow_handle(self, user_input, on_event=None):
         await asyncio.sleep(0.5)

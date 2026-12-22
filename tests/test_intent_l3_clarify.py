@@ -395,9 +395,9 @@ async def test_ws_clarification_event(monkeypatch):
     """意图不明 → WebSocket 上收到 clarification_request 事件。"""
     from unittest.mock import MagicMock
 
-    from backend.websocket_handler import dispatcher
-    from backend.session import sessions
-    from backend import websocket_handler as wsh
+    from api.websocket import dispatcher
+    from core.session import sessions
+    from api import websocket as wsh
 
     conn_id = "test-clarify-cid"
 

@@ -396,7 +396,7 @@ def test_profile_types_constant():
 def client():
     from fastapi.testclient import TestClient
 
-    from backend.main import app
+    from api.app import app
 
     return TestClient(app)
 

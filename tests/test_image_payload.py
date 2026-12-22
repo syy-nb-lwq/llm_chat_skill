@@ -5,7 +5,7 @@
 1. `core/image_payload.py`：路径 → data URL → OpenAI 兼容 content 数组；
 2. `core/context.py`：消息能带 `images`（**只存路径**，绝不存 base64），
    落库时也要能存回来；
-3. `backend/websocket_handler.py`：`chat/<conn>` 的 payload 能带 `images`。
+3. `api/websocket.py`：`chat/<conn>` 的 payload 能带 `images`。
 """
 import base64
 import io

@@ -478,7 +478,7 @@ git commit -m "refactor(arch): 新增 pyproject.toml（元数据 + 仓库根标�
 
 ## Phase 1：接入层拆分（backend/ → api/ + launch.py）
 
-**Phase 1 结束态**：`backend/` 目录消失；`api/`（`app.py` / `deps.py` / `middleware/origin_guard.py` / `routes/*.py` / `websocket.py`）出现；`launch.py` 是唯一启动入口；`infra/server.py` 承接启动/关闭编排；`backend/session.py` 迁到 `core/session.py`。
+**Phase 1 结束态**：`backend/` 目录消失；`api/`（`app.py` / `deps.py` / `lifecycle.py` / `middleware/origin_guard.py` / `routes/*.py` / `websocket.py`）出现；`launch.py` 是唯一启动入口；**启动/关闭编排放在 `api/lifecycle.py`**（原计划写 `infra/server.py`；执行时发现它要 import `core.session`/`tools.*`/`api.websocket`，会直接触犯 Phase 0 的 `infra ✗→ core/tools/skills/api` 硬性禁令，所以放进允许向外依赖的 `api` 包——和 `launch.py` 一起构成组合根）；`backend/session.py` 迁到 `core/session.py`。
 
 ### Task 1.1 拆 `api/` 骨架与路由
 
@@ -535,12 +535,12 @@ async def health():
     ...  # 原 backend/main.py:271-313 的函体原样搬入
 ```
 
-**`api/app.py` 骨架**：
+**`api/app.py` 骨架**（执行时 `infra/server.py` 改名为 `api/lifecycle.py`，见 Phase 1 开头说明；实际落地代码在 `api/app.py`）：
 
 ```python
 """FastAPI 应用工厂。
 
-启动/关闭编排在 infra/server.py，HTTP 只负责路由注册与中间件。
+启动/关闭编排在 api/lifecycle.py；HTTP 负责路由注册与中间件。
 """
 from __future__ import annotations
 
@@ -549,20 +549,21 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from api import lifecycle, websocket
 from api.middleware.origin_guard import allowed_origins
 from api.routes import (
     artifacts, health, memories, reflections, sessions, skills, tools, traces,
 )
-from infra.server import startup, shutdown
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    await startup(app)
+    await lifecycle.startup(app)
+    await websocket.register_handlers()
     try:
         yield
     finally:
-        await shutdown(app)
+        await lifecycle.shutdown(app)
 
 
 def create_app() -> FastAPI:
@@ -576,7 +577,7 @@ def create_app() -> FastAPI:
     )
     for module in (health, sessions, traces, memories, reflections, skills, tools, artifacts):
         app.include_router(module.router)
-    # WebSocket 在 Task 1.3 接入：from api import websocket; app.include_router(websocket.router)
+    app.include_router(websocket.router)
     return app
 
 
@@ -613,15 +614,15 @@ python -m pytest tests/test_backend.py tests/test_memory_profile_api.py tests/te
 
 期望：import 成功；上述测试通过（此时测试里的 `from backend.main import ...` 需同步改到 `api.app` / `api.routes.health.health` / `api.routes.artifacts.MAX_IMAGE_BYTES`——test_m0_06 的 `health as health_endpoint` → `from api.routes.health import health`；test_artifact_delivery 的 `_resolve_artifact` → `from api.routes.artifacts import _resolve_artifact`；test_backend/test_c01_auth/test_memory_profile_api/test_image_upload 的 `from backend.main import app` → `from api.app import app`，`monkeypatch.setattr("backend.main.config...")` → `"api.routes.health.config..."` 或按实际所在模块修正）。
 
-### Task 1.2 启动/关闭编排迁到 `infra/server.py`
+### Task 1.2 启动/关闭编排迁到 `api/lifecycle.py`
 
 **Files:**
-- Create: `infra/server.py`
+- Create: `api/lifecycle.py`（原计划写 `infra/server.py`；因 `infra` 不得 import `api/core/tools`，改放 `api` 包）
 - Modify: `backend/main.py`（删除 `_gc_loop` / `_start_reflect_loop` / `_stop_reflect_loop` / `_startup` / `_shutdown` / `_register_mcp_sources` / `_init_long_term_memory`）
 
 **Interfaces:**
-- Produces: `infra.server.startup(app) -> None`、`infra.server.shutdown(app) -> None`。`startup` 承接原 `_startup` 全部逻辑；`shutdown` 承接原 `_shutdown`。
-- 原 `app.state.reflect_loop` / `app.state.gc_task` 挂载方式**保持不变**（`/api/reflections/request` 还在用 `app.state.reflect_loop`；见 `main.py:1729` 的实现）。
+- Produces: `api.lifecycle.startup(app) -> None`、`api.lifecycle.shutdown(app) -> None`、`start_reflect_loop(app)`、`stop_reflect_loop(app)`。`startup` 承接原 `_startup` 全部逻辑；`shutdown` 承接原 `_shutdown`；`register_handlers()` 的调用移到 `api/app.py` 的 lifespan 里（`api/lifecycle.py` 不依赖 api.websocket 之外的东西——实际上它 import `from api.websocket import register_handlers` 也可以，因为同在 api 包）。
+- 原 `app.state.reflect_loop` / `app.state.gc_task` 挂载方式**保持不变**（`/api/reflections/request` 改用 `request.app.state.reflect_loop`；`/api/features/self-evolution` 用 `request.app` 传给 `start_reflect_loop(request.app)`）。
 
 - [ ] **Step 1: 新建 `infra/server.py`**，把 7 个函数原样搬入，签名改为 `async def startup(app)` / `async def shutdown(app)`，内部用参数 `app` 而不是模块全局 `app`（`_gc_loop` / `_start_reflect_loop(app)` / `_stop_reflect_loop(app)` 相应接参数）。
 - [ ] **Step 2: 把 `tools` 目录路径的 `Path(__file__).parent.parent / "tools"`（原 main.py:118）改成 `REPO_ROOT / "tools"` 并 import `from infra.paths import REPO_ROOT`——**等等**：`infra/paths.py` 在 Phase 2 才建，本任务先写成 `Path(__file__).resolve().parents[1] / "tools"`，并在 `infra/server.py` 文件头写 `# Phase 2 改走 infra.paths.REPO_ROOT`。
@@ -891,7 +892,7 @@ def test_no_raw_data_path_anchors():
 | `skills/manager.py:41` | 见原文件 | 改走 `REPO_ROOT` / `MEMORY_DIR` |
 | `tools/artifact_publish.py:65`、`tools/proposal.py:494`、`tools/python_exec.py:124`、`tools/script_writer.py:46` | 见原文件 | 改走 `REPO_ROOT` / `MEMORY_DIR` |
 | `agents/teaching_session.py:90` | 见原文件 | 改走 `MEMORY_DIR` |
-| `infra/server.py`（Phase 1 新增） | `parents[1] / "tools"` | `REPO_ROOT / "tools"` |
+| `api/lifecycle.py`（Phase 1 新增，原定 `infra/server.py`） | `parents[1] / "tools"` | `REPO_ROOT / "tools"` |
 
 - [ ] **Step 1: 逐个文件改**：加 `from infra.paths import MEMORY_DIR, REPO_ROOT, SOUL_PATH`（按需），替换锚点；`infra/config.py` 注意 `pydantic-settings` 的 `env_file` 在类定义时求值——`REPO_ROOT` 是模块级常量，可直接用。
 - [ ] **Step 2: 验证**
@@ -1090,7 +1091,7 @@ git commit -m "refactor(arch): downgrade 下沉 infra.errors，清掉 infra→co
 
 **Files:**
 - Modify: `tools/hub.py`（删第 13 行 `from tools.builtin import ensure_builtin_tools`）
-- Modify: `infra/server.py`（在 `startup` 里创建 hub 后调用 `ensure_builtin_tools(hub)`）
+- Modify: `api/lifecycle.py`（在 `startup` 里创建 hub 后调用 `ensure_builtin_tools(hub)`）
 - Modify: `tools/__init__.py`（如需把 `ensure_builtin_tools` 调用点从 hub 里挪出来，先在 hub 里找到调用处）
 
 - [ ] **Step 1: 定位调用点**

@@ -20,14 +20,15 @@ import pytest
 @pytest.fixture
 def artifact_client(tmp_path, monkeypatch):
     """带独立工作区的后端。"""
-    import backend.main as bm
+    import api.routes.artifacts as bm
+    from api.app import app
     from fastapi.testclient import TestClient
 
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(bm, "_ARTIFACT_ROOT", ws)
 
-    with TestClient(bm.app) as c:
+    with TestClient(app) as c:
         yield c, ws
 
 
@@ -94,7 +95,7 @@ def test_traversal_is_blocked(artifact_client, bad):
 
     反斜杠变体也要挡:Windows 上 `..\\..\\` 和 `../../` 等价。
     """
-    from backend.main import _resolve_artifact
+    from api.routes.artifacts import _resolve_artifact
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc:
@@ -216,7 +217,7 @@ async def test_write_script_returns_artifact(tmp_path, monkeypatch):
 @pytest.fixture
 def fake_push(monkeypatch):
     """拦掉真实 publish,记录推出去的事件。"""
-    import backend.websocket_handler as wh
+    import api.websocket as wh
 
     sent = []
 
@@ -230,7 +231,7 @@ def fake_push(monkeypatch):
 @pytest.mark.asyncio
 async def test_deltas_are_coalesced(fake_push):
     """1500 个单字增量应该被合并成少数几次推送。"""
-    from backend.websocket_handler import DeltaCoalescer
+    from api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     for _ in range(1500):
@@ -246,7 +247,7 @@ async def test_deltas_are_coalesced(fake_push):
 
 @pytest.mark.asyncio
 async def test_coalescer_preserves_content_exactly(fake_push):
-    from backend.websocket_handler import DeltaCoalescer
+    from api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     chunks = [f"片段{i}," for i in range(300)]
@@ -264,7 +265,7 @@ async def test_non_delta_event_flushes_first(fake_push):
 
     否则前端会先渲染最终回答,再收到零散增量 —— 画面倒流。
     """
-    from backend.websocket_handler import DeltaCoalescer
+    from api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     await b.send("message_delta", {"delta": "前半段"})
@@ -277,7 +278,7 @@ async def test_non_delta_event_flushes_first(fake_push):
 
 @pytest.mark.asyncio
 async def test_flush_is_idempotent(fake_push):
-    from backend.websocket_handler import DeltaCoalescer
+    from api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     await b.send("message_delta", {"delta": "x"})
@@ -289,7 +290,7 @@ async def test_flush_is_idempotent(fake_push):
 
 @pytest.mark.asyncio
 async def test_empty_delta_ignored(fake_push):
-    from backend.websocket_handler import DeltaCoalescer
+    from api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     await b.send("message_delta", {"delta": ""})
@@ -301,7 +302,7 @@ async def test_empty_delta_ignored(fake_push):
 @pytest.mark.asyncio
 async def test_coalescer_has_time_based_flush(fake_push):
     """流很慢时,不能一直攒着不发 —— 超过间隔就要推出去。"""
-    from backend.websocket_handler import DeltaCoalescer
+    from api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1", max_chars=10_000, max_interval=0.05)
     await b.send("message_delta", {"delta": "a"})

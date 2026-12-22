@@ -458,8 +458,8 @@ async def test_feedback_topic_slices_conn_id_correctly():
     这不是假想:踩过一次(topic[8:] 切出 "/conn-id",令牌校验必然失败,
     前端表现为"点了👎没反应")。
     """
-    from backend.session import sessions
-    from backend.websocket_handler import dispatcher
+    from core.session import sessions
+    from api.websocket import dispatcher
 
     conn_id = "conn-feedback-test"
     identity = await sessions.issue_identity(conn_id)
@@ -474,7 +474,7 @@ async def test_feedback_topic_slices_conn_id_correctly():
         async def fake_push(client_id, event, payload):
             pushed.append((client_id, event, payload))
 
-        import backend.websocket_handler as ws_mod
+        import api.websocket as ws_mod
 
         original = ws_mod.push_event
         ws_mod.push_event = fake_push
@@ -510,14 +510,14 @@ async def test_feedback_topic_slices_conn_id_correctly():
 @pytest.mark.asyncio
 async def test_feedback_topic_rejects_uninitialized_conn():
     """连接未初始化 → 推 error 事件,不能静默"""
-    from backend.websocket_handler import dispatcher
+    from api.websocket import dispatcher
 
     pushed = []
 
     async def fake_push(client_id, event, payload):
         pushed.append((client_id, event, payload))
 
-    import backend.websocket_handler as ws_mod
+    import api.websocket as ws_mod
 
     original = ws_mod.push_event
     ws_mod.push_event = fake_push

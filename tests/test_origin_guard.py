@@ -16,14 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 def client():
     from fastapi.testclient import TestClient
 
-    from backend.main import app
+    from api.app import app
 
     with TestClient(app) as c:
         yield c
 
 
 def test_origin_allowed_unit(monkeypatch):
-    from backend import origin_guard
+    from api.middleware import origin_guard
     from infra.config import config
 
     monkeypatch.setattr(
@@ -37,7 +37,7 @@ def test_origin_allowed_unit(monkeypatch):
 
 
 def test_origin_allowed_wildcard(monkeypatch):
-    from backend import origin_guard
+    from api.middleware import origin_guard
     from infra.config import config
 
     monkeypatch.setattr(config, "cors_allowed_origins", "*", raising=False)
@@ -70,7 +70,7 @@ def test_default_whitelist_covers_frontend_port():
 
     这个断言不是"防手滑"，是把两端配置钉在一起：改端口必须同步这里。
     """
-    from backend.origin_guard import allowed_origins
+    from api.middleware.origin_guard import allowed_origins
     from infra.config import config
 
     # 不 monkeypatch —— 断言的就是**默认值**本身

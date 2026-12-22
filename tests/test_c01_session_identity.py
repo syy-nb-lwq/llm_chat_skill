@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 @pytest.mark.asyncio
 async def test_issue_identity_is_server_generated():
-    from backend.session import sessions
+    from core.session import sessions
 
     conn_id = "client-supplied-conn-id"
     identity = await sessions.issue_identity(conn_id)
@@ -33,7 +33,7 @@ async def test_issue_identity_is_server_generated():
 
 @pytest.mark.asyncio
 async def test_issue_identity_can_resume_session():
-    from backend.session import sessions
+    from core.session import sessions
 
     identity = await sessions.issue_identity("conn-resume", resume_session_id="s-existing")
     try:
@@ -44,7 +44,7 @@ async def test_issue_identity_can_resume_session():
 
 @pytest.mark.asyncio
 async def test_resolve_identity_needs_no_token():
-    from backend.session import sessions
+    from core.session import sessions
 
     conn_id = "conn-for-resolve-test"
     identity = await sessions.issue_identity(conn_id)
@@ -58,7 +58,7 @@ async def test_resolve_identity_needs_no_token():
 
 @pytest.mark.asyncio
 async def test_resolve_identity_rejects_unknown_conn():
-    from backend.session import sessions
+    from core.session import sessions
 
     assert sessions.resolve_identity("never-initialized") is None
 
@@ -66,7 +66,7 @@ async def test_resolve_identity_rejects_unknown_conn():
 @pytest.mark.asyncio
 async def test_session_carries_issued_identity_to_agent():
     """服务端签发的 session_id 要传到 Agent。"""
-    from backend.session import sessions
+    from core.session import sessions
 
     conn_id = "conn-for-agent-test"
     identity = await sessions.issue_identity(conn_id)
@@ -83,7 +83,7 @@ async def test_session_carries_issued_identity_to_agent():
 @pytest.mark.asyncio
 async def test_two_conns_get_distinct_identities():
     """两个连接拿到不同的 client_id / session_id。"""
-    from backend.session import sessions
+    from core.session import sessions
 
     a = await sessions.issue_identity("conn-a")
     b = await sessions.issue_identity("conn-b")
@@ -105,7 +105,7 @@ async def test_two_conns_get_distinct_identities():
 
 @pytest.mark.asyncio
 async def test_reinit_same_conn_switches_session():
-    from backend.session import sessions
+    from core.session import sessions
 
     conn_id = "conn-switch-test"
     first = await sessions.issue_identity(conn_id, resume_session_id="s-before")
@@ -124,7 +124,7 @@ async def test_reinit_same_conn_switches_session():
 @pytest.mark.asyncio
 async def test_reinit_without_session_id_mints_a_new_one():
     """「新对话」= init 不带 session_id，服务端必须给一个新的。"""
-    from backend.session import sessions
+    from core.session import sessions
 
     conn_id = "conn-new-chat-test"
     old = await sessions.issue_identity(conn_id, resume_session_id="s-existing")
@@ -141,7 +141,7 @@ async def test_reinit_without_session_id_mints_a_new_one():
 @pytest.mark.asyncio
 async def test_switch_lands_on_a_distinct_agent():
     """换会话要真的换 Agent —— 否则 Context 还是旧的，模型照样记得上文。"""
-    from backend.session import sessions
+    from core.session import sessions
 
     conn_id = "conn-switch-agent-test"
     identity_a = await sessions.issue_identity(conn_id, resume_session_id="s-agent-a")

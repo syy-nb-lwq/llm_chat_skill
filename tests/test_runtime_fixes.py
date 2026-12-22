@@ -563,7 +563,7 @@ def test_profile_block_is_framed_as_history_not_current_task():
 
 def test_recent_brief_accepts_objects_and_dicts():
     """实机这里报 `'SessionMessage' object has no attribute 'get'`。"""
-    from backend.main import _recent_brief
+    from api.routes.memories import _recent_brief
 
     @dataclass
     class Msg:
@@ -578,7 +578,7 @@ def test_recent_brief_accepts_objects_and_dicts():
 
 
 def test_recent_brief_truncates_and_skips_none():
-    from backend.main import _recent_brief
+    from api.routes.memories import _recent_brief
 
     @dataclass
     class Msg:

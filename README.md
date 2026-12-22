@@ -126,7 +126,7 @@ OPENAI_API_KEY=your-key
 启动后端：
 
 ```bash
-python backend/main.py
+python launch.py
 ```
 
 启动前端：

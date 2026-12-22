@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 @pytest.fixture
 def client():
-    from backend.main import app
+    from api.app import app
 
     with TestClient(app) as test_client:
         yield test_client

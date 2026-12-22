@@ -303,7 +303,7 @@ class TestHealthEndpoint:
 
         # 用一个最小 FastAPI app 避免触发完整 startup(config.validate 会要求 OPENAI_API_KEY)
         from fastapi import FastAPI
-        from backend.main import health as health_endpoint
+        from api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)
@@ -352,7 +352,7 @@ class TestHealthEndpoint:
         monkeypatch.setattr(hub_mod, "_builtin_tools_added", True)
 
         from fastapi import FastAPI
-        from backend.main import health as health_endpoint
+        from api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)
@@ -371,7 +371,7 @@ class TestHealthEndpoint:
         monkeypatch.setattr(hub_mod, "_builtin_tools_added", True)
 
         from fastapi import FastAPI
-        from backend.main import health as health_endpoint
+        from api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)
@@ -392,7 +392,7 @@ class TestHealthEndpoint:
         monkeypatch.setattr(hub_mod, "get_tool_hub", boom)
 
         from fastapi import FastAPI
-        from backend.main import health as health_endpoint
+        from api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)
