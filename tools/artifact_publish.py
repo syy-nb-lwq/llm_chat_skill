@@ -74,9 +74,9 @@ def _authorized_roots() -> List[Path]:
     except Exception as exc:
         downgrade(exc, where='tools/artifact_publish.py')
     try:
-        from core.policy.workspace_view import _mcp_dirs
+        from core.policy.mcp_config import mcp_dirs
 
-        for d in _mcp_dirs():
+        for d in mcp_dirs():
             try:
                 resolved = d.resolve()
             except Exception:

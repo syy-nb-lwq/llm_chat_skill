@@ -622,73 +622,24 @@ def create_mcp_source(
 def parse_mcp_servers(raw: str) -> List[ToolSource]:
     """把 `MCP_SERVERS` 配置解析成 MCP 工具源列表。
 
-    配置是 JSON 数组(单个服务器也允许写成对象):
-
-    ```json
-    [
-      {"name": "filesystem", "type": "stdio",
-       "server_path": "npx -y @modelcontextprotocol/server-filesystem D:\\workspace"},
-      {"name": "git", "type": "stdio", "server_path": "uvx mcp-server-git --repository ."},
-      {"name": "remote", "type": "http", "server_url": "https://example.com/mcp"}
-    ]
-    ```
-
-    **坏配置不能拖垮启动** —— 解析失败只跳过那个服务器并记录原因,
-    其余照常工作。多租户产品里,一个第三方 MCP 服务器挂掉
-    不应该让整个 agent 起不来。
+    解析规则（容错、跳过坏条目）在 `core.policy.mcp_config.parse_mcp_servers`；
+    这里只负责把规范化 dict 组装成 `ToolSource` 规格。
     """
-    from infra.logger import get_logger
-
-    logger = get_logger()
-    text = (raw or "").strip()
-    if not text:
-        return []
-
-    try:
-        data = json.loads(text)
-    except Exception as exc:
-        logger.warning("MCP", f"MCP_SERVERS 不是合法 JSON,已忽略: {exc}")
-        return []
-
-    if isinstance(data, dict):
-        data = [data]
-    if not isinstance(data, list):
-        logger.warning("MCP", "MCP_SERVERS 必须是数组或对象,已忽略")
-        return []
+    from core.policy.mcp_config import parse_mcp_servers as _parse
 
     sources: List[ToolSource] = []
-    for idx, item in enumerate(data):
-        if not isinstance(item, dict):
-            logger.warning("MCP", f"MCP_SERVERS[{idx}] 不是对象,已跳过")
-            continue
-        name = str(item.get("name") or f"mcp_{idx}").strip()
-        conn_type = str(item.get("type") or "stdio").strip().lower()
-        if conn_type not in ("stdio", "http"):
-            logger.warning("MCP", f"MCP 服务器 {name} 的 type={conn_type!r} 不支持,已跳过")
-            continue
-        server_path = str(item.get("server_path") or "").strip()
-        server_url = str(item.get("server_url") or "").strip()
-        if conn_type == "stdio" and not server_path:
-            logger.warning("MCP", f"MCP 服务器 {name} 缺少 server_path,已跳过")
-            continue
-        if conn_type == "http" and not server_url:
-            logger.warning("MCP", f"MCP 服务器 {name} 缺少 server_url,已跳过")
-            continue
-        if not item.get("enabled", True):
-            logger.info("MCP", f"MCP 服务器 {name} 已禁用,跳过")
-            continue
-
+    for item in _parse(raw):
         sources.append(
             ToolSource(
-                name=name,
+                name=item["name"],
                 type=SourceType.MCP,
                 enabled=True,
                 config={
-                    "type": conn_type,
-                    "server_path": server_path,
-                    "server_url": server_url,
+                    "type": item["type"],
+                    "server_path": item["server_path"],
+                    "server_url": item["server_url"],
                 },
-                description=str(item.get("description") or f"MCP 服务器 {name}"),
+                description=item["description"],
             )
         )
     return sources

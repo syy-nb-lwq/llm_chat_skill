@@ -91,9 +91,9 @@ def authorized_roots() -> List[Path]:
         downgrade(exc, where="core/path_resolver.py")
 
     try:
-        from core.policy.workspace_view import _mcp_dirs
+        from core.policy.mcp_config import mcp_dirs
 
-        for d in _mcp_dirs():
+        for d in mcp_dirs():
             try:
                 resolved = d.resolve()
             except OSError:

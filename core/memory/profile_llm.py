@@ -380,7 +380,7 @@ async def extract_with_llm(
     )
 
     # 惰性导入，避免与 memory_writer 循环依赖
-    from core.memory.memory_writer import MemoryCandidate
+    from core.memory.candidate import MemoryCandidate
 
     out: List[Any] = []
     for f in facts:

@@ -38,6 +38,8 @@ import re
 import time
 from pathlib import Path
 from typing import List
+
+from core.policy.mcp_config import mcp_dirs
 from core.policy.exception_policy import downgrade
 from infra.paths import REPO_ROOT
 
@@ -115,50 +117,8 @@ def session_start_time() -> float:
 
 
 def _mcp_dirs() -> List[Path]:
-    """从 MCP filesystem 配置里抠出被授权的目录。
-
-    **为什么需要**：用户的项目在 `D:/llm_chat_workspace`，
-    而产物目录是 `memory/workspace` —— 只看产物目录的话，
-    agent 依然"看不见"自己刚建的项目文件。
-
-    配置形如：
-        npx -y @modelcontextprotocol/server-filesystem D:\\dirA D:\\dirB
-    这里把后面那些**真实存在的目录**取出来。
-    """
-    out: List[Path] = []
-    try:
-        from infra.config import config
-        from tools.sources.mcp_source import parse_mcp_servers
-
-        servers = parse_mcp_servers(getattr(config, "mcp_servers", "") or "")
-    except Exception:
-        return out
-
-    if isinstance(servers, dict):
-        servers = list(servers.values())
-
-    for server in servers or []:
-        try:
-            cmd = ""
-            if isinstance(server, dict):
-                cmd = str(server.get("server_path") or server.get("command") or "")
-            else:
-                # `parse_mcp_servers()` 返回的是 ToolSource 对象，
-                # 真正的配置在 `.config` 里（实机踩过：直接取 server_path 取不到）
-                cfg = getattr(server, "config", None)
-                if isinstance(cfg, dict):
-                    cmd = str(cfg.get("server_path") or cfg.get("command") or "")
-                if not cmd:
-                    cmd = str(getattr(server, "server_path", "") or "")
-            if "filesystem" not in cmd:
-                continue
-            for token in cmd.split():
-                candidate = Path(token.strip('"').strip("'"))
-                if candidate.is_dir():
-                    out.append(candidate)
-        except Exception:
-            continue
-    return out
+    """MCP filesystem 授权目录（实现已抽到 `core.policy.mcp_config.mcp_dirs`，此处保留兼容名）。"""
+    return mcp_dirs()
 
 
 def _roots() -> List[Path]:
