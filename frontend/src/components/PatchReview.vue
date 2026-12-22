@@ -201,67 +201,62 @@ export default {
 
 <style scoped>
 .patch-review {
-  padding: 8px;
+  padding: 2px 0;
 }
-
 .header-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
-
 .header-row h4 {
   margin: 0;
-  font-size: 14px;
-  color: #555;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
 }
-
 .stats-bar {
   display: flex;
-  gap: 12px;
-  padding: 8px;
-  background: rgba(0, 0, 0, 0.05);
-  border-radius: 8px;
+  gap: 16px;
+  padding: 10px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   margin-bottom: 12px;
 }
-
 .stat {
   display: flex;
   flex-direction: column;
   align-items: center;
 }
-
 .stat-num {
-  font-size: 18px;
-  font-weight: bold;
-  color: #667eea;
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--primary);
+  line-height: 1.2;
 }
-
 .stat.highlight .stat-num {
-  color: #f59e0b;
+  color: var(--warn);
 }
-
 .stat-label {
-  font-size: 10px;
-  color: #888;
+  font-size: 10.5px;
+  color: var(--text-3);
+  margin-top: 2px;
 }
-
 .empty {
-  color: #999;
-  padding: 16px;
+  color: var(--text-3);
+  padding: 18px;
   text-align: center;
-  font-size: 13px;
+  font-size: 12.5px;
 }
-
 .patch-card {
-  background: rgba(245, 158, 11, 0.05);
-  border-radius: 8px;
-  padding: 10px;
-  margin-bottom: 8px;
-  border-left: 3px solid #f59e0b;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  padding: 11px 12px;
+  margin-bottom: 10px;
 }
-
 .patch-header {
   display: flex;
   align-items: center;
@@ -269,224 +264,169 @@ export default {
   margin-bottom: 8px;
   flex-wrap: wrap;
 }
-
 .patch-target {
-  font-weight: bold;
-  font-size: 14px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
 }
-
 .patch-type {
   font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-2);
 }
-
-.patch-type.improve_skill {
-  background: rgba(33, 150, 243, 0.2);
-  color: #1565c0;
-}
-
-.patch-type.fix_method {
-  background: rgba(156, 39, 176, 0.2);
-  color: #7b1fa2;
-}
-
-.patch-type.new_skill {
-  background: rgba(76, 175, 80, 0.2);
-  color: #2e7d32;
-}
-
+.patch-type.improve_skill { background: var(--info-soft); color: var(--info); }
+.patch-type.fix_method { background: var(--purple-soft); color: var(--purple); }
+.patch-type.new_skill { background: var(--success-soft); color: var(--success); }
 .patch-confidence {
-  font-size: 11px;
+  font-size: 10.5px;
   padding: 2px 8px;
-  border-radius: 8px;
+  border-radius: 999px;
   font-weight: 500;
 }
-
-.patch-confidence.high {
-  background: rgba(76, 175, 80, 0.2);
-  color: #2e7d32;
-}
-
-.patch-confidence.medium {
-  background: rgba(245, 158, 11, 0.2);
-  color: #b45309;
-}
-
-.patch-confidence.low {
-  background: rgba(244, 67, 54, 0.2);
-  color: #c62828;
-}
-
+.patch-confidence.high { background: var(--success-soft); color: var(--success); }
+.patch-confidence.medium { background: var(--warn-soft); color: var(--warn); }
+.patch-confidence.low { background: var(--danger-soft); color: var(--danger); }
 .patch-time {
-  font-size: 10px;
-  color: #888;
+  font-size: 10.5px;
+  color: var(--text-3);
   margin-left: auto;
 }
-
-/* M3-05:风险等级 */
+/* 风险等级 */
 .patch-risk {
   font-size: 10px;
   padding: 2px 8px;
-  border-radius: 8px;
+  border-radius: 999px;
   font-weight: 500;
 }
-
-.patch-risk.low {
-  background: rgba(76, 175, 80, 0.2);
-  color: #2e7d32;
-}
-
-.patch-risk.medium {
-  background: rgba(245, 158, 11, 0.2);
-  color: #b45309;
-}
-
-.patch-risk.high {
-  background: rgba(244, 67, 54, 0.2);
-  color: #c62828;
-}
-
-.patch-risk.unknown {
-  background: rgba(0, 0, 0, 0.08);
-  color: #888;
-}
-
-/* M3-05:拦截原因与回归校验 */
+.patch-risk.low { background: var(--success-soft); color: var(--success); }
+.patch-risk.medium { background: var(--warn-soft); color: var(--warn); }
+.patch-risk.high { background: var(--danger-soft); color: var(--danger); }
+.patch-risk.unknown { background: var(--surface-3); color: var(--text-3); }
+/* 拦截原因与回归校验 */
 .patch-blocked {
-  margin-top: 6px;
-  padding: 6px 8px;
-  background: rgba(244, 67, 54, 0.08);
-  border-radius: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: var(--danger-soft);
+  border-radius: 8px;
 }
-
 .patch-blocked p {
   margin: 0;
-  font-size: 11px;
-  color: #c62828;
-  line-height: 1.5;
+  font-size: 11.5px;
+  color: var(--danger);
+  line-height: 1.55;
 }
-
 .patch-validation {
   margin-top: 8px;
-  padding: 6px 8px;
-  background: rgba(0, 0, 0, 0.04);
-  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
-
 .patch-validation ul {
   margin: 0;
-  padding-left: 16px;
+  padding-left: 14px;
   list-style: none;
 }
-
 .patch-validation li {
-  font-size: 11px;
-  line-height: 1.6;
+  font-size: 11.5px;
+  line-height: 1.65;
 }
-
 .patch-validation li.ok {
-  color: #2e7d32;
+  color: var(--success);
 }
-
 .patch-validation li.fail {
-  color: #c62828;
+  color: var(--danger);
 }
-
-.patch-validation li.issues li,
 .patch-validation ul.issues li {
-  color: #b45309;
+  color: var(--warn);
 }
-
 .patch-validation .reason {
-  color: #888;
+  color: var(--text-3);
   margin-left: 4px;
 }
-
 .no-regression {
   margin-left: 6px;
-  color: #c62828;
+  color: var(--danger);
 }
-
 .label {
-  font-size: 11px;
-  color: #888;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.4px;
   margin-bottom: 4px;
 }
-
 .patch-diagnosis p {
   margin: 0;
-  font-size: 12px;
-  color: #555;
-  line-height: 1.5;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.6;
 }
-
 .patch-suggestion {
   margin-top: 8px;
 }
-
 .patch-suggestion pre {
   margin: 0;
-  padding: 6px;
-  background: rgba(0, 0, 0, 0.05);
-  border-radius: 4px;
-  font-size: 11px;
+  padding: 9px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
   white-space: pre-wrap;
-  font-family: inherit;
-  max-height: 120px;
+  font-family: var(--font);
+  max-height: 140px;
   overflow-y: auto;
 }
-
 .patch-actions {
   display: flex;
   gap: 8px;
   margin-top: 10px;
   justify-content: flex-end;
 }
-
 .approve-btn,
 .reject-btn {
   padding: 6px 14px;
-  border-radius: 6px;
+  border-radius: 8px;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  border: none;
+  border: 1px solid transparent;
 }
-
 .approve-btn {
-  background: rgba(76, 175, 80, 0.2);
-  color: #2e7d32;
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: #bbf7d0;
 }
-
 .approve-btn:hover {
-  background: rgba(76, 175, 80, 0.35);
+  background: #bbf7d0;
 }
-
 .reject-btn {
-  background: rgba(244, 67, 54, 0.15);
-  color: #c62828;
+  background: transparent;
+  color: var(--danger);
+  border-color: #fecaca;
 }
-
 .reject-btn:hover {
-  background: rgba(244, 67, 54, 0.3);
+  background: var(--danger-soft);
 }
-
 .reload {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: inherit;
-  padding: 4px 10px;
-  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  padding: 5px 10px;
+  border-radius: 8px;
   cursor: pointer;
   font-size: 12px;
+  transition: background 0.15s;
 }
-
+.reload:hover:not(:disabled) {
+  background: var(--surface-2);
+}
 .reload:disabled {
   opacity: 0.5;
 }
-
 .actions {
   display: flex;
   gap: 4px;

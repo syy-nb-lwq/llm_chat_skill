@@ -97,77 +97,92 @@ export default {
 .session-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  height: 100%;
+  gap: 10px;
+  min-height: 100%;
 }
 .new-btn {
   padding: 9px 12px;
-  border: 1px dashed rgba(102, 126, 234, 0.55);
-  border-radius: 8px;
-  background: rgba(102, 126, 234, 0.12);
-  color: #cfd6ff;
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius);
+  background: var(--primary-soft);
+  color: var(--primary);
   font-size: 13px;
-  cursor: pointer;
+  font-weight: 500;
   transition: background 0.15s, border-color 0.15s;
 }
 .new-btn:hover:not(:disabled) {
-  background: rgba(102, 126, 234, 0.26);
-  border-color: rgba(102, 126, 234, 0.9);
+  background: #e0e7ff;
+  border-color: #a5b4fc;
 }
-.new-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.new-btn:disabled {
+  opacity: 0.45;
+}
 .hint {
-  padding: 12px 4px;
+  padding: 14px 4px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--text-3);
+  text-align: center;
 }
 .session-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  overflow-y: auto;
 }
 .session-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border-radius: 8px;
-  border-left: 2px solid transparent;
+  border: 1px solid transparent;
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background 0.15s, border-color 0.15s;
 }
-.session-item:hover { background: rgba(255, 255, 255, 0.06); }
+.session-item:hover {
+  background: var(--surface-2);
+}
 .session-item.active {
-  background: rgba(102, 126, 234, 0.16);
-  border-left-color: #667eea;
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
 }
-.item-main { flex: 1; min-width: 0; }
+.item-main {
+  flex: 1;
+  min-width: 0;
+}
 .item-title {
   font-size: 13px;
   line-height: 1.4;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.session-item.active .item-title { color: #cfd6ff; }
+.session-item.active .item-title {
+  color: var(--primary);
+  font-weight: 500;
+}
 .item-meta {
   margin-top: 2px;
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.38);
+  color: var(--text-3);
 }
 /* 删除按钮平时隐藏：列表项都很窄，常驻的 ✕ 会跟标题抢注意力 */
 .item-del {
   flex: 0 0 auto;
-  padding: 0 4px;
+  padding: 2px 5px;
   border: none;
   background: none;
-  color: rgba(255, 255, 255, 0.35);
+  color: var(--text-3);
   font-size: 12px;
-  cursor: pointer;
+  border-radius: 6px;
   opacity: 0;
-  transition: opacity 0.15s, color 0.15s;
+  transition: opacity 0.15s, color 0.15s, background 0.15s;
 }
-.session-item:hover .item-del { opacity: 1; }
-.item-del:hover:not(:disabled) { color: #ff8080; }
-.item-del:disabled { cursor: not-allowed; }
+.session-item:hover .item-del {
+  opacity: 1;
+}
+.item-del:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
 </style>

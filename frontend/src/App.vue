@@ -1,12 +1,16 @@
 <template>
   <div class="app-container">
     <header class="header">
-      <h1>📚 Skill Agent</h1>
-      <div class="header-info">
-        <span class="status" :class="{ connected: isConnected }">
-          {{ isConnected ? '已连接' : '未连接' }}
-        </span>
+      <div class="brand">
+        <div class="brand-mark">SA</div>
+        <div class="brand-text">
+          <h1>Skill Agent</h1>
+          <span class="brand-sub">本地中文智能助手 · 自演化技能系统</span>
+        </div>
       </div>
+      <span class="status" :class="{ connected: isConnected }">
+        <i class="dot"></i>{{ isConnected ? '已连接' : '未连接' }}
+      </span>
     </header>
 
     <main class="main-content">
@@ -464,86 +468,130 @@ export default {
 </script>
 
 <style>
-body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-  color: #eaeaea;
-  min-height: 100vh;
-}
 .app-container {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  box-sizing: border-box; /* 让 100vh 含 padding，否则整体超出视口 32px */
-  max-width: 1400px;
+  max-width: 1440px;
   margin: 0 auto;
-  padding: 16px;
+  padding: 12px 20px 16px;
 }
 .header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 16px;
-  background: rgba(255,255,255,0.05);
-  border-radius: 12px;
-  margin-bottom: 16px;
+  justify-content: space-between;
+  padding: 8px 4px 14px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #6366f1, #4f46e5);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-sm);
+}
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
 }
 .header h1 {
   margin: 0;
-  font-size: 1.6rem;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+.brand-sub {
+  font-size: 12px;
+  color: var(--text-3);
 }
 .status {
-  padding: 4px 10px;
-  border-radius: 12px;
-  background: rgba(255,0,0,0.2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
-.status.connected { background: rgba(0,255,0,0.2); }
-/* min-height:0 让 flex 子项能收缩——否则内容撑开父级，内部 overflow 不生效，
-   对话区/侧栏不会被限制在视口内，用户得拖整页滚动条 */
-.main-content { display: flex; gap: 16px; flex: 1; min-height: 0; }
+.status .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.status.connected {
+  background: var(--success-soft);
+  color: var(--success);
+}
+/* min-height:0 让 flex 子项能收缩——否则内容撑开父级，内部 overflow 不生效 */
+.main-content {
+  display: flex;
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+}
 .sidebar {
-  width: 320px;
-  background: rgba(255,255,255,0.03);
-  border-radius: 12px;
+  width: 340px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
+/* 7 个标签排 4 列固定网格，第二行会空一格很难看；
+   改成 flex 自动换行 + flex-grow，后面一行 3 个自己撑满整行。 */
 .sidebar-tabs {
   display: flex;
-  border-bottom: 1px solid rgba(255,255,255,0.05);
-  /* 7 个标签在 320px 里刚好排得下；再窄（小窗口/高 DPI）就横向滚，
-     而不是换行把侧栏顶部顶掉一大块 */
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 12px 12px 6px;
+  padding: 4px;
+  background: var(--surface-2);
+  border-radius: var(--radius);
 }
-.sidebar-tabs::-webkit-scrollbar { display: none; }
 .sidebar-tabs button {
-  flex: 1 0 auto;
-  padding: 10px 2px;
-  background: none;
+  flex: 1 1 calc(25% - 4px);
+  min-width: 72px;
+  padding: 7px 2px;
   border: none;
-  color: #999;
-  cursor: pointer;
-  font-size: 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
   white-space: nowrap;
-  border-bottom: 2px solid transparent;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.sidebar-tabs button:hover {
+  background: rgba(255, 255, 255, 0.75);
+  color: var(--text);
 }
 .sidebar-tabs button.active {
-  color: #667eea;
-  border-bottom-color: #667eea;
+  background: var(--surface);
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 .sidebar-content {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
-  /* 隐藏滚动条但保留滚动能力 */
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  padding: 8px 14px 14px;
 }
-.sidebar-content::-webkit-scrollbar { display: none; }
 </style>

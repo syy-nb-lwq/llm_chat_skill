@@ -1,6 +1,12 @@
 <template>
   <div class="chat-area">
     <div class="messages" ref="messagesContainer">
+      <!-- 空会话占位：没消息时整块白板太冷清，给一句引导 -->
+      <div v-if="!rendered.length" class="empty-state">
+        <div class="empty-mark">💬</div>
+        <div class="empty-title">开始一段新对话</div>
+        <div class="empty-sub">直接描述任务，也可以粘贴截图或拖入文件；我会自己拆步骤、调工具再给结果。</div>
+      </div>
       <div v-for="(msg, index) in rendered" :key="index" class="message" :class="msg.role">
         <div v-if="msg.html" class="message-content" v-html="msg.html"></div>
         <!--
@@ -490,119 +496,317 @@ export default {
   flex-direction: column;
   flex: 1;
   /* 纵向 flex 子项默认 min-height:auto(=内容高度)，不会收缩。
-     不加这行，.messages 的 overflow-y:auto 永远不生效，
-     内容会把整页撑开，用户得拖网页滚动条才能看完全部对话。 */
+     不加这行，.messages 的 overflow-y:auto 永远不生效。 */
   min-height: 0;
-  background: rgba(255, 255, 255, 0.03);
-  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 .messages {
   flex: 1;
-  /* 同理：让它能收缩到容器高度以内，滚动条才起作用 */
   min-height: 0;
   overflow-y: auto;
-  padding: 16px;
-  /* 隐藏滚动条但保留滚动能力（滚轮/触摸/键盘都照常） */
-  scrollbar-width: none;        /* Firefox */
-  -ms-overflow-style: none;     /* 旧 Edge / IE */
+  padding: 28px 28px 8px;
 }
-.messages::-webkit-scrollbar { /* Chrome / Safari / 新 Edge */
-  display: none;
+.empty-state {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 24px 32px;
+  text-align: center;
+  user-select: none;
+}
+.empty-mark {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary);
+  font-size: 22px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+.empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.empty-sub {
+  max-width: 360px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-3);
 }
 .message {
-  margin-bottom: 12px;
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto 18px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: 6px;
 }
-.message.user { justify-content: flex-end; align-items: flex-end; }
-.message.assistant, .message.system { justify-content: flex-start; }
+.message.user {
+  align-items: flex-end;
+}
+.message.assistant,
+.message.system {
+  align-items: flex-start;
+}
 .message-content {
-  max-width: 75%;
-  padding: 10px 14px;
-  border-radius: 12px;
-  line-height: 1.5;
+  max-width: 82%;
+  padding: 12px 16px;
+  border-radius: 14px;
+  line-height: 1.65;
+  font-size: 14px;
   word-break: break-word;
 }
 .message.user .message-content {
-  background: linear-gradient(135deg, #667eea, #764ba2);
-  color: white;
+  background: var(--primary);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+  box-shadow: 0 1px 2px rgba(79, 70, 229, 0.25);
 }
 .message.assistant .message-content {
-  background: rgba(255, 255, 255, 0.08);
+  max-width: 100%;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-top-left-radius: 4px;
 }
 .message.system .message-content {
-  background: rgba(255, 0, 0, 0.1);
-  color: #c62828;
-  font-size: 12px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  border: 1px solid #fde68a;
+  font-size: 12.5px;
 }
+
+/* ===== Markdown 渲染（v-html 内容） ===== */
+.message-content :deep(p) {
+  margin: 0 0 8px;
+}
+.message-content :deep(p:last-child) {
+  margin-bottom: 0;
+}
+.message-content :deep(h1),
+.message-content :deep(h2),
+.message-content :deep(h3),
+.message-content :deep(h4) {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.message-content :deep(h1) { font-size: 18px; }
+.message-content :deep(h2) { font-size: 16px; }
+.message-content :deep(h3),
+.message-content :deep(h4) { font-size: 14.5px; }
+.message-content :deep(ul),
+.message-content :deep(ol) {
+  margin: 6px 0 10px;
+  padding-left: 22px;
+}
+.message-content :deep(li) {
+  margin: 3px 0;
+}
+.message-content :deep(code) {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  background: var(--surface-3);
+  padding: 1.5px 5px;
+  border-radius: 5px;
+}
+.message.user .message-content :deep(code) {
+  background: rgba(255, 255, 255, 0.22);
+}
+.message-content :deep(pre) {
+  margin: 10px 0;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-x: auto;
+}
+.message-content :deep(pre code) {
+  background: none;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.message-content :deep(blockquote) {
+  margin: 10px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--primary-border);
+  background: var(--surface);
+  color: var(--text-2);
+  border-radius: 0 8px 8px 0;
+}
+.message-content :deep(table) {
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 13px;
+  display: block;
+  overflow-x: auto;
+}
+.message-content :deep(th),
+.message-content :deep(td) {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+}
+.message-content :deep(th) {
+  background: var(--surface-3);
+  font-weight: 600;
+}
+.message-content :deep(a) {
+  color: var(--primary);
+}
+.message.user .message-content :deep(a) {
+  color: #fff;
+  text-decoration: underline;
+}
+.message-content :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+.message-content :deep(img) {
+  max-width: 100%;
+  border-radius: 8px;
+}
+
 /* 澄清候选项:点一下就当用户回答了 */
 .clarify-options {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
+  margin-top: 2px;
+  max-width: 82%;
 }
 .clarify-chip {
-  padding: 5px 12px;
-  border-radius: 14px;
-  border: 1px solid rgba(102, 126, 234, 0.5);
-  background: rgba(102, 126, 234, 0.12);
-  color: #cfd6ff;
-  font-size: 12px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--primary-border);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12.5px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .clarify-chip:hover:not(:disabled) {
-  background: rgba(102, 126, 234, 0.28);
-  border-color: rgba(102, 126, 234, 0.9);
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
 }
-.clarify-chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.clarify-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 /* 回答反馈按钮:自演化的质量信号入口 */
 .feedback-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 4px;
-  margin-left: 4px;
+  margin-top: 2px;
+  margin-left: 2px;
 }
 .fb-btn {
-  padding: 2px 8px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.04);
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
   cursor: pointer;
   font-size: 13px;
-  line-height: 1.6;
-  opacity: 0.55;
+  line-height: 1.5;
+  opacity: 0.7;
   transition: opacity 0.15s, background 0.15s, border-color 0.15s;
 }
-.fb-btn:hover:not(:disabled) { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+.fb-btn:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
 .fb-btn.active {
   opacity: 1;
-  border-color: rgba(102, 126, 234, 0.8);
-  background: rgba(102, 126, 234, 0.22);
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
 }
-.fb-btn:disabled { cursor: not-allowed; }
+.fb-btn:disabled {
+  cursor: not-allowed;
+}
 .fb-done {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--text-3);
+}
+/* 产物下载 */
+.artifact-list {
+  max-width: 82%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+.artifact-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.artifact-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  font-size: 12.5px;
+}
+.artifact-link {
+  color: var(--primary);
+  font-weight: 500;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-link:hover {
+  text-decoration: underline;
+}
+.artifact-size {
+  color: var(--text-3);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.artifact-dl {
+  margin-left: auto;
+  color: var(--text-2);
+  text-decoration: none;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+.artifact-dl:hover {
+  color: var(--primary);
 }
 /* 用户粘贴的图片（气泡下方一排缩略图） */
 .message-images {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
-  max-width: 75%;
+  margin-top: 2px;
+  max-width: 82%;
 }
 .msg-image {
   display: inline-block;
   line-height: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
 }
 .msg-image img {
   width: 120px;
@@ -623,8 +827,8 @@ export default {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
-  max-width: 75%;
+  margin-top: 2px;
+  max-width: 82%;
 }
 .msg-file {
   display: inline-flex;
@@ -633,44 +837,49 @@ export default {
   max-width: 260px;
   padding: 4px 9px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   font-size: 12px;
-  color: #ddd;
+  color: var(--text-2);
 }
 .msg-file-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.attach-icon { flex-shrink: 0; }
+.attach-icon {
+  flex-shrink: 0;
+}
+
+/* ===== 输入区 ===== */
 .composer {
-  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  border-top: 1px solid var(--border);
+  background: var(--surface);
   transition: background 0.15s, box-shadow 0.15s;
 }
 /* 拖着文件悬停时给整条输入区一个明确的落点 */
 .composer.dragging {
-  background: rgba(102, 126, 234, 0.1);
-  box-shadow: inset 0 0 0 2px rgba(102, 126, 234, 0.6);
+  background: var(--primary-soft);
+  box-shadow: inset 0 0 0 2px var(--primary-border);
 }
 .attach-tray {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 10px 12px 0;
+  padding: 12px 16px 0;
 }
 .attach-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   max-width: 300px;
-  padding: 4px 8px;
+  padding: 4px 9px;
   border-radius: 8px;
-  background: rgba(102, 126, 234, 0.16);
-  border: 1px solid rgba(102, 126, 234, 0.4);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
   font-size: 12px;
-  color: #cfd6ff;
+  color: var(--primary);
 }
 .attach-name {
   overflow: hidden;
@@ -679,65 +888,101 @@ export default {
 }
 .attach-size {
   flex-shrink: 0;
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--text-3);
 }
 .attach-del {
-  padding: 0 2px;
+  padding: 0 3px;
   border: none;
   background: none;
   color: inherit;
   font-size: 11px;
-  opacity: 0.6;
+  opacity: 0.65;
   cursor: pointer;
+  border-radius: 4px;
 }
-.attach-del:hover { opacity: 1; }
+.attach-del:hover {
+  opacity: 1;
+}
 .attach-pending {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.12);
-  color: rgba(255, 255, 255, 0.6);
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-2);
 }
 /* 错误要占一整行 —— 文件名 + 原因往往比按钮还长 */
 .attach-error {
   width: 100%;
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.5;
-  color: #ff9a9a;
+  color: var(--danger);
 }
 .attach-hint {
   width: 100%;
   font-size: 12px;
-  color: #cfd6ff;
+  color: var(--primary);
 }
 .input-area {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px;
-}
-/* 📎 是次要动作，不该跟「发送」抢视觉重量 */
-.attach-btn {
-  padding: 8px 10px !important;
-  background: rgba(255, 255, 255, 0.08) !important;
-  font-size: 15px;
-  line-height: 1;
+  padding: 12px 16px 14px;
 }
 .input-area input {
   flex: 1;
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.05);
-  color: inherit;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
   font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+.input-area input::placeholder {
+  color: var(--text-3);
+}
+.input-area input:focus {
+  background: var(--surface);
+  border-color: var(--primary-border);
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+}
+.input-area input:disabled {
+  opacity: 0.6;
 }
 .input-area button {
-  padding: 10px 16px;
-  border-radius: 8px;
-  border: none;
-  background: linear-gradient(135deg, #667eea, #764ba2);
-  color: white;
-  cursor: pointer;
+  padding: 11px 18px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: background 0.15s, border-color 0.15s;
 }
-.input-area button:disabled { opacity: 0.5; cursor: not-allowed; }
-.reset-btn { background: rgba(255, 255, 255, 0.1) !important; }
+.input-area button:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+.input-area button:disabled {
+  opacity: 0.45;
+}
+/* 📎 是次要动作，不该跟「发送」抢视觉重量 */
+.input-area .attach-btn {
+  padding: 9px 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 1;
+}
+.input-area .attach-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.input-area .reset-btn {
+  padding: 11px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+}
+.input-area .reset-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+}
 </style>

@@ -6,7 +6,7 @@
       <span class="tool-icon">⚙️</span>
       <div class="tool-info">
         <strong>{{ tool.name }}</strong>
-        <p>{{ tool.description }}</p>
+        <p>{{ plain(tool.description) }}</p>
       </div>
     </div>
   </div>
@@ -16,21 +16,65 @@
 export default {
   name: 'ToolList',
   props: { tools: { type: Array, default: () => [] } },
+  methods: {
+    /**
+     * 工具描述本来是给模型看的 Markdown，直接摊在卡片里会把 ** 和 ` 当正文显示。
+     * 这里只去掉这两种标记，不做完整渲染（描述里极少有列表/链接）。
+     */
+    plain(text) {
+      return String(text || '').replace(/\*\*/g, '').replace(/`/g, '')
+    },
+  },
 }
 </script>
 
 <style scoped>
-.tool-list h4 { margin: 0 0 8px 0; font-size: 14px; color: #555; }
-.empty { color: #999; padding: 8px; text-align: center; font-size: 13px; }
+.tool-list h4 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.empty {
+  color: var(--text-3);
+  padding: 12px;
+  text-align: center;
+  font-size: 12.5px;
+}
 .tool-item {
   display: flex;
-  gap: 8px;
-  padding: 8px;
-  margin-bottom: 6px;
-  background: rgba(102, 126, 234, 0.05);
-  border-radius: 6px;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
-.tool-icon { font-size: 20px; }
-.tool-info strong { font-size: 13px; display: block; }
-.tool-info p { margin: 2px 0 0; font-size: 11px; color: #666; }
+.tool-icon {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 15px;
+}
+.tool-info {
+  min-width: 0;
+}
+.tool-info strong {
+  font-size: 13px;
+  font-weight: 600;
+  display: block;
+  color: var(--text);
+}
+.tool-info p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
 </style>
