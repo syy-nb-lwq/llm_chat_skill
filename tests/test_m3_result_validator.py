@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
 # ===== 测试替身 =====
@@ -32,7 +32,7 @@ class EchoTool:
         self.calls = []
 
     def schema(self):
-        from tools.base import ToolParam, ToolSchema
+        from llm_chat_skill.tools.base import ToolParam, ToolSchema
 
         return ToolSchema(
             name=self.name,
@@ -41,7 +41,7 @@ class EchoTool:
         )
 
     def execute(self, **kwargs):
-        from tools.base import ToolResult
+        from llm_chat_skill.tools.base import ToolResult
 
         self.calls.append(kwargs)
         if self.fail:
@@ -51,7 +51,7 @@ class EchoTool:
 
 @pytest.fixture
 def echo_tool():
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     tool = EchoTool()
     hub = get_tool_hub()
@@ -64,7 +64,7 @@ def echo_tool():
 
 
 def _skill_with_regression(regression, tool="echo_tool"):
-    from skills.models import Skill, SkillStep
+    from llm_chat_skill.skills.models import Skill, SkillStep
 
     return Skill(
         name="demo_skill",
@@ -89,7 +89,7 @@ def _skill_with_regression(regression, tool="echo_tool"):
 
 
 def test_regression_loaded_from_yaml(tmp_path):
-    from skills.loader import SkillLoader
+    from llm_chat_skill.skills.loader import SkillLoader
 
     path = tmp_path / "demo@1.0.0.yaml"
     path.write_text(
@@ -120,7 +120,7 @@ def test_regression_loaded_from_yaml(tmp_path):
 
 
 def test_regression_accepts_plain_string(tmp_path):
-    from skills.loader import SkillLoader
+    from llm_chat_skill.skills.loader import SkillLoader
 
     path = tmp_path / "demo@1.0.0.yaml"
     path.write_text(
@@ -137,7 +137,7 @@ def test_regression_accepts_plain_string(tmp_path):
 
 @pytest.mark.asyncio
 async def test_validator_passes_when_expectations_met(echo_tool):
-    from core.runtime.result_validator import ResultValidator
+    from llm_chat_skill.core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {
@@ -155,7 +155,7 @@ async def test_validator_passes_when_expectations_met(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_fails_when_tool_not_called(echo_tool):
-    from core.runtime.result_validator import ResultValidator
+    from llm_chat_skill.core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {"name": "错工具", "input": {"user_input": "x"}, "expect": {"tool": "other_tool"}}
@@ -168,7 +168,7 @@ async def test_validator_fails_when_tool_not_called(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_fails_when_output_missing(echo_tool):
-    from core.runtime.result_validator import ResultValidator
+    from llm_chat_skill.core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {"name": "缺内容", "input": {"user_input": "x"}, "expect": {"contains": ["不存在的内容"]}}
@@ -180,7 +180,7 @@ async def test_validator_fails_when_output_missing(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_fails_when_key_missing(echo_tool):
-    from core.runtime.result_validator import ResultValidator
+    from llm_chat_skill.core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {"name": "缺字段", "input": {"user_input": "x"}, "expect": {"output_keys": ["no_such_key"]}}
@@ -192,7 +192,7 @@ async def test_validator_fails_when_key_missing(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_without_regression_is_high_risk(echo_tool):
-    from core.runtime.result_validator import ResultValidator
+    from llm_chat_skill.core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([])
     report = await ResultValidator().validate(skill)
@@ -203,8 +203,8 @@ async def test_validator_without_regression_is_high_risk(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_reports_tool_failure(echo_tool):
-    from core.runtime.result_validator import ResultValidator
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.core.runtime.result_validator import ResultValidator
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     hub = get_tool_hub()
     # 换成会失败的同名工具
@@ -228,7 +228,7 @@ async def test_validator_reports_tool_failure(echo_tool):
 
 
 def test_split_issues_separates_soft_issues():
-    from skills.validator import split_issues
+    from llm_chat_skill.skills.validator import split_issues
 
     errors, warnings = split_issues([
         "capability 为空或太短(<5 字符)",
@@ -239,7 +239,7 @@ def test_split_issues_separates_soft_issues():
 
 
 def test_new_issues_only_reports_introduced_problems():
-    from skills.validator import new_issues
+    from llm_chat_skill.skills.validator import new_issues
 
     baseline = ["capability 为空或太短(<5 字符)"]
     candidate = ["capability 为空或太短(<5 字符)", "step s1 引用未知工具 foo"]
@@ -247,8 +247,8 @@ def test_new_issues_only_reports_introduced_problems():
 
 
 def test_validate_skill_checks_regression_structure():
-    from skills.models import Skill
-    from skills.validator import validate_skill
+    from llm_chat_skill.skills.models import Skill
+    from llm_chat_skill.skills.validator import validate_skill
 
     skill = Skill(
         name="demo_skill",
@@ -268,7 +268,7 @@ def test_validate_skill_checks_regression_structure():
 @pytest.fixture
 def skill_store(tmp_path):
     """隔离的 SkillStore,内置一个带回归样例的 demo 技能。"""
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir(parents=True)
@@ -308,9 +308,9 @@ def skill_store(tmp_path):
 @pytest.mark.asyncio
 async def test_auto_publish_blocked_without_regression(skill_store, echo_tool, tmp_path):
     """没有回归样例 → 不允许自动发布,补丁降级为人工审批。"""
-    import core.runtime.critic as critic_mod
-    import skills.manager as mgr
-    from core.memory.memory import SkillPatch
+    import llm_chat_skill.core.runtime.critic as critic_mod
+    import llm_chat_skill.skills.manager as mgr
+    from llm_chat_skill.core.memory.memory import SkillPatch
 
     store, skills_dir = skill_store
     # 去掉回归样例
@@ -343,8 +343,8 @@ async def test_auto_publish_blocked_without_regression(skill_store, echo_tool, t
 
 @pytest.mark.asyncio
 async def test_auto_publish_succeeds_with_passing_regression(skill_store, echo_tool, tmp_path):
-    import core.runtime.critic as critic_mod
-    from core.memory.memory import SkillPatch
+    import llm_chat_skill.core.runtime.critic as critic_mod
+    from llm_chat_skill.core.memory.memory import SkillPatch
 
     store, skills_dir = skill_store
 
@@ -374,8 +374,8 @@ async def test_auto_publish_succeeds_with_passing_regression(skill_store, echo_t
 
 @pytest.mark.asyncio
 async def test_auto_publish_blocked_when_regression_fails(skill_store, echo_tool, tmp_path):
-    import core.runtime.critic as critic_mod
-    from core.memory.memory import SkillPatch
+    import llm_chat_skill.core.runtime.critic as critic_mod
+    from llm_chat_skill.core.memory.memory import SkillPatch
 
     store, skills_dir = skill_store
     # 把回归样例改成不可能通过
@@ -409,7 +409,7 @@ class _FakeMemory:
     """只提供 write_audit 的最小 MemoryStore 替身。"""
 
     def __init__(self, base_path):
-        from core.memory.memory import MemoryStore
+        from llm_chat_skill.core.memory.memory import MemoryStore
 
         self._real = MemoryStore(base_path=base_path / "memory")
 

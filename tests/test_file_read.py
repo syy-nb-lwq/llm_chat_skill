@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.file_read import (
+from llm_chat_skill.tools.file_read import (
     MAX_FILE_BYTES,
     ReadFileTool,
     decode_bytes,
@@ -265,7 +265,7 @@ async def test_normal_file_is_not_redacted(tool, tmp_path):
 # ============================================================
 
 def test_tool_is_registered_in_hub():
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     hub = get_tool_hub()
     assert "read_file" in hub.names()

@@ -35,12 +35,12 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
 # 报告工具:日志刷屏会盖住表格,默认只留警告
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 
-from core.memory.memory_writer import extract_candidates  # noqa: E402
+from llm_chat_skill.core.memory.memory_writer import extract_candidates  # noqa: E402
 
 EVAL_FILE = ROOT / "tests" / "data" / "profile_eval.jsonl"
 DEFAULT_REPORT_DIR = ROOT / "memory" / "audit"

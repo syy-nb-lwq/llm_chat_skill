@@ -5,7 +5,7 @@
   python -m pytest tests/test_skill_execution.py -v
 """
 import pytest
-from skills.manager import get_skill_store
+from llm_chat_skill.skills.manager import get_skill_store
 
 
 class TestSkillLoading:

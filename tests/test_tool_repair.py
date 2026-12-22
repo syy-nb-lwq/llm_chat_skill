@@ -14,9 +14,9 @@ import json
 
 import pytest
 
-import core.policy.tool_health as th
-import core.policy.tool_repair as tr
-from tools.proposal import STATUS_PUBLISHED, ToolProposal, ToolProposalStore
+import llm_chat_skill.core.policy.tool_health as th
+import llm_chat_skill.core.policy.tool_repair as tr
+from llm_chat_skill.tools.proposal import STATUS_PUBLISHED, ToolProposal, ToolProposalStore
 
 
 class FakeLLM:
@@ -49,7 +49,7 @@ class FakeHub:
 def env(tmp_path, monkeypatch):
     ws = tmp_path / "workspace"
     ws.mkdir()
-    monkeypatch.setattr("tools.script_writer.workspace_dir", lambda: ws)
+    monkeypatch.setattr("llm_chat_skill.tools.script_writer.workspace_dir", lambda: ws)
 
     health = th.ToolHealthStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(th, "_store", health)
@@ -66,7 +66,7 @@ def _publish(store, monkeypatch, name="my_tool", impl="return {'ok': True}",
         status=STATUS_PUBLISHED,
     )
     store.save(p)
-    import tools.proposal as prop
+    import llm_chat_skill.tools.proposal as prop
     monkeypatch.setattr(prop, "_store", store)
     return p
 
@@ -80,7 +80,7 @@ def _break(health, name="my_tool", error="ValueError: boom"):
 async def test_refuses_builtin_tool(env, monkeypatch):
     """没有提案 = 不是 agent 造的 = 不动源码。"""
     health, store, _ws = env
-    import tools.proposal as prop
+    import llm_chat_skill.tools.proposal as prop
     monkeypatch.setattr(prop, "_store", store)
     _break(health, "video_concat")
 

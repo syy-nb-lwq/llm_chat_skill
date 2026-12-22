@@ -19,14 +19,14 @@
 """
 import pytest
 
-from core.runtime.context import Context
-from core.memory.session_memory import SessionMemoryStore
+from llm_chat_skill.core.runtime.context import Context
+from llm_chat_skill.core.memory.session_memory import SessionMemoryStore
 
 
 @pytest.fixture
 def patched_store(monkeypatch, tmp_path):
     """把会话存储单例指到临时目录,避免污染真实库。"""
-    import core.memory.session_memory as sm_mod
+    import llm_chat_skill.core.memory.session_memory as sm_mod
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     monkeypatch.setattr(sm_mod, "get_session_memory_store", lambda: store)
@@ -144,7 +144,7 @@ def test_tool_tasks_absent_is_none(tmp_path):
 @pytest.mark.asyncio
 async def test_agent_restores_last_tool_tasks(patched_store):
     """会话恢复后仍知道上一轮调了哪些工具(重试要用)。"""
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     a1 = Agent(session_id="s-rt", persist_session=True)
     a1.context.add_user_message("查天气")
@@ -173,7 +173,7 @@ def test_get_recent_zero_returns_empty():
 @pytest.mark.asyncio
 async def test_rollup_summary_is_capped(patched_store, monkeypatch):
     """摘要不能无限增长(每轮都注入 prompt,越滚越胖)。"""
-    import core.memory.session_rollup as rollup_mod
+    import llm_chat_skill.core.memory.session_rollup as rollup_mod
 
     async def fake_summary(messages):
         return "摘" * 400
@@ -198,7 +198,7 @@ async def test_rollup_summary_in_db_matches_memory(patched_store, monkeypatch):
     以前落库只存"最新一段",内存里是"所有段拼起来" —— 重启后摘要会缩水,
     已压缩掉的内容从 LLM 视角消失。
     """
-    import core.memory.session_rollup as rollup_mod
+    import llm_chat_skill.core.memory.session_rollup as rollup_mod
 
     async def fake_summary(messages):
         return "摘" * 300
@@ -221,8 +221,8 @@ async def test_rollup_summary_in_db_matches_memory(patched_store, monkeypatch):
 @pytest.mark.asyncio
 async def test_summary_survives_session_restore(patched_store, monkeypatch):
     """重启后摘要不能缩水。"""
-    import core.memory.session_rollup as rollup_mod
-    from core.runtime.agent import Agent
+    import llm_chat_skill.core.memory.session_rollup as rollup_mod
+    from llm_chat_skill.core.runtime.agent import Agent
 
     async def fake_summary(messages):
         return "摘" * 300
@@ -251,7 +251,7 @@ async def test_reset_drops_pre_reset_summary(patched_store):
     以前 reset 只清内存,库里的摘要还在,新 Agent 起来又把它塞回 prompt ——
     reset 等于没做。
     """
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     agent = Agent(session_id="s-reset", persist_session=True)
     agent.context.add_user_message("旧话题")
@@ -269,7 +269,7 @@ async def test_reset_drops_pre_reset_summary(patched_store):
 @pytest.mark.asyncio
 async def test_summary_after_reset_is_kept(patched_store):
     """reset 之后产生的新摘要要能正常装回。"""
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     agent = Agent(session_id="s-reset2", persist_session=True)
     agent.context.add_user_message("旧话题")
@@ -304,7 +304,7 @@ def test_clear_keeps_rollup_bookkeeping():
 
 def test_store_reuses_connection(tmp_path, monkeypatch):
     """写一条消息不该新建一次连接 —— 这是会话写入最贵的一笔开销。"""
-    import infra.db.pool as pool
+    import llm_chat_skill.infra.db.pool as pool
 
     calls = []
     orig = pool.connect
@@ -359,7 +359,7 @@ def test_store_is_thread_safe(tmp_path):
 
 def test_sink_failure_is_logged_not_swallowed():
     """落库失败不能影响对话,但也不能静默吞掉。"""
-    from infra.logger import get_logger
+    from llm_chat_skill.infra.logger import get_logger
 
     log = get_logger()
     saved = list(log._subscribers)
@@ -382,7 +382,7 @@ def test_sink_failure_is_logged_not_swallowed():
 # ===== 11. 常驻 system 指令要真的进 prompt =====
 
 def test_system_message_reaches_manager_prompt():
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     ctx = Context()
     ctx.add_system_message("你是天气助手")
@@ -393,7 +393,7 @@ def test_system_message_reaches_manager_prompt():
 
 
 def test_system_message_reaches_orchestrator_prompt():
-    from agents.orchestrator import OrchestratorAgent
+    from llm_chat_skill.agents.orchestrator import OrchestratorAgent
 
     ctx = Context()
     ctx.add_system_message("你是天气助手")
@@ -440,7 +440,7 @@ def test_history_exclusion_keeps_all_when_no_match():
 
 
 def test_manager_prompt_does_not_repeat_current_input():
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     ctx = Context()
     ctx.add_user_message("第一句")

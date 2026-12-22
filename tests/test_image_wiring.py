@@ -69,7 +69,7 @@ def _has_image_part(messages) -> bool:
 
 def test_build_messages_makes_multimodal_content(png_path):
     """BaseAgent 的消息构建：带图 → content 变数组。"""
-    from agents.orchestrator import OrchestratorAgent
+    from llm_chat_skill.agents.orchestrator import OrchestratorAgent
 
     orch = OrchestratorAgent.__new__(OrchestratorAgent)
     orch.system_prompt = lambda *a, **k: "系统"
@@ -85,7 +85,7 @@ def test_build_messages_makes_multimodal_content(png_path):
 
 def test_build_messages_without_images_stays_plain_string():
     """没有图时行为必须和以前一模一样（content 是字符串，不是数组）。"""
-    from agents.orchestrator import OrchestratorAgent
+    from llm_chat_skill.agents.orchestrator import OrchestratorAgent
 
     orch = OrchestratorAgent.__new__(OrchestratorAgent)
     orch.system_prompt = lambda *a, **k: "系统"
@@ -98,12 +98,12 @@ def test_build_messages_without_images_stays_plain_string():
 @pytest.mark.asyncio
 async def test_answer_layer_passes_images(monkeypatch, png_path):
     """回答层必须带图 —— 否则用户粘的图，模型压根没看见。"""
-    from agents.orchestrator import OrchestratorAgent
+    from llm_chat_skill.agents.orchestrator import OrchestratorAgent
 
     stub = _StubLLM()
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: stub)
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: stub)
-    from infra import llm as _llm_mod
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: stub)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: stub)
+    from llm_chat_skill.infra import llm as _llm_mod
 
     _llm_mod._llm_client = None
 
@@ -124,7 +124,7 @@ async def test_answer_layer_passes_images(monkeypatch, png_path):
 @pytest.mark.asyncio
 async def test_planning_layer_passes_images(monkeypatch, png_path):
     """规划层也要带图 —— 规划器要"看得见图"才知道该干什么。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     stub = _StubLLM()
     # 规划层要 JSON：先给 L1 一个 task，再给 L2 一份合法计划
@@ -138,9 +138,9 @@ async def test_planning_layer_passes_images(monkeypatch, png_path):
         return responses.pop(0) if responses else "{}"
 
     stub.chat_with_retry = _chat_with_retry
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: stub)
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: stub)
-    from infra import llm as _llm_mod
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: stub)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: stub)
+    from llm_chat_skill.infra import llm as _llm_mod
 
     _llm_mod._llm_client = None
 
@@ -154,7 +154,7 @@ async def test_planning_layer_passes_images(monkeypatch, png_path):
 @pytest.mark.asyncio
 async def test_agent_handle_forwards_images_to_context(monkeypatch, tmp_path, png_path):
     """handle(images=…) → 上下文里那条用户消息要带上图。"""
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     agent = Agent.__new__(Agent)
     captured = {}
@@ -188,7 +188,7 @@ async def test_agent_handle_forwards_images_to_context(monkeypatch, tmp_path, pn
         agent.context.add_user_message(tc.user_input, images=tc.images)
 
     async def _plan_turn(tc):
-        from agents.manager_types import IntentType, PlanResult
+        from llm_chat_skill.agents.manager_types import IntentType, PlanResult
 
         tc.plan = PlanResult(
             intent=IntentType.TASK,

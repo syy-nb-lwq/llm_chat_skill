@@ -16,7 +16,7 @@ import pytest
 
 # 把项目根加入 sys.path,与顶层 tests/conftest.py 一致
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
 # 测试配置:根目录 conftest.py 已负责注入占位 OPENAI_API_KEY,
 # 这里不再往项目根写 .env(避免给真实运行留下测试残留文件)。
@@ -80,7 +80,7 @@ class ScriptedLLMProvider:
         async def(否则拿到的就是 coroutine 而非 iterator)。
         """
         text = self._next(messages)
-        from infra.providers.base import ChatDelta
+        from llm_chat_skill.infra.providers.base import ChatDelta
 
         async def _gen():
             yield ChatDelta(content=text, finish_reason="stop")
@@ -110,12 +110,12 @@ def isolated_runtime(tmp_path, monkeypatch):
     memory_path.mkdir(parents=True, exist_ok=True)
 
     # 1) 重置所有可能受影响的全局单例
-    from infra import llm as llm_mod
-    from infra import logger as logger_mod
-    from skills import manager as skill_mod
-    from agents import teaching_session as ts_mod
-    from tools.hub import reset_tool_hub
-    from tools.base import reset_tool_registry
+    from llm_chat_skill.infra import llm as llm_mod
+    from llm_chat_skill.infra import logger as logger_mod
+    from llm_chat_skill.skills import manager as skill_mod
+    from llm_chat_skill.agents import teaching_session as ts_mod
+    from llm_chat_skill.tools.hub import reset_tool_hub
+    from llm_chat_skill.tools.base import reset_tool_registry
 
     llm_mod.reset_llm_client()
     logger_mod.get_logger().__init__()
@@ -145,9 +145,9 @@ def fake_llm(monkeypatch):
 
     返回 ScriptedLLMProvider 实例,允许测试在执行前 queue 脚本响应。
     """
-    from infra.providers.manager import get_provider_manager, reset_provider_manager
-    from infra import llm as llm_mod
-    from infra.config import config as cfg_singleton
+    from llm_chat_skill.infra.providers.manager import get_provider_manager, reset_provider_manager
+    from llm_chat_skill.infra import llm as llm_mod
+    from llm_chat_skill.infra.config import config as cfg_singleton
 
     # 确保 ProviderManager 重置干净
     reset_provider_manager()

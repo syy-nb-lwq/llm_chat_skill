@@ -29,9 +29,9 @@ from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "src"))
 
-from core.memory.profile_llm import (  # noqa: E402  (要先补 sys.path)
+from llm_chat_skill.core.memory.profile_llm import (  # noqa: E402  (要先补 sys.path)
     _extract_json,
     clean_recall_keys,
 )
@@ -140,7 +140,7 @@ async def _generate(
     if not entries:
         return {}
     if llm is None:
-        from infra.llm import get_llm_client
+        from llm_chat_skill.infra.llm import get_llm_client
 
         llm = get_llm_client()
 
@@ -172,8 +172,8 @@ async def main_async(argv: List[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    from core.memory.semantic_memory import SemanticMemoryStore
-    from core.memory.memory_db import PROFILE_MEMORY_TYPES
+    from llm_chat_skill.core.memory.semantic_memory import SemanticMemoryStore
+    from llm_chat_skill.core.memory.memory_db import PROFILE_MEMORY_TYPES
 
     store = SemanticMemoryStore()
     db = store.memory_db

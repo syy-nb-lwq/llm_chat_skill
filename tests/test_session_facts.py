@@ -16,7 +16,7 @@
 """
 import json
 
-from core.memory.session_facts import (
+from llm_chat_skill.core.memory.session_facts import (
     build_facts_block,
     capture_from_code,
     load_facts,
@@ -53,14 +53,14 @@ def test_capture_ignores_code_without_endpoints():
 
 
 def test_save_and_load_roundtrip(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
+    monkeypatch.setattr("llm_chat_skill.core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
     save_facts("s-1", {"base_url": "http://x:9000", "model": "m"})
     assert load_facts("s-1")["base_url"] == "http://x:9000"
 
 
 def test_record_from_code_merges_and_keeps_old_values(tmp_path, monkeypatch):
     """后一轮只捕获到模型名，也不能把已有的 base_url 弄丢。"""
-    monkeypatch.setattr("core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
+    monkeypatch.setattr("llm_chat_skill.core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
     record_from_code('requests.post("http://a.b:9000/v1/x", json={"model": "m1"})', "s-1")
     record_from_code('requests.post("http://a.b:9000/v1/y", json={"model": "m2"})', "s-1")
     facts = load_facts("s-1")
@@ -70,7 +70,7 @@ def test_record_from_code_merges_and_keeps_old_values(tmp_path, monkeypatch):
 
 def test_facts_block_points_to_secret_file(tmp_path, monkeypatch):
     """注入的块只给路径 —— 不给明文。"""
-    monkeypatch.setattr("core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
+    monkeypatch.setattr("llm_chat_skill.core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
     save_facts("s-1", {"base_url": "http://x:9000", "model": "m"})
     block = build_facts_block("s-1")
     assert "http://x:9000" in block
@@ -80,12 +80,12 @@ def test_facts_block_points_to_secret_file(tmp_path, monkeypatch):
 
 
 def test_facts_block_empty_without_facts(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
+    monkeypatch.setattr("llm_chat_skill.core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
     assert build_facts_block("s-1") == ""
 
 
 def test_secret_path_is_under_session_state(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
+    monkeypatch.setattr("llm_chat_skill.core.memory.session_facts.fact_dir", lambda sid: tmp_path / sid)
     p = secret_path("s-1")
     assert p.name == "secrets.env"
     assert p.parent == tmp_path / "s-1"
@@ -96,7 +96,7 @@ def test_secret_path_is_under_session_state(tmp_path, monkeypatch):
 
 def test_plan_tail_contains_facts_block():
     """规划层必须能看到"本会话已配置的接口"，否则账本白记。"""
-    from agents.prompts import build_plan_tail
+    from llm_chat_skill.agents.prompts import build_plan_tail
 
     tail = build_plan_tail(facts="【本会话已配置的外部接口】\n- 接口地址: http://x:9000")
     assert "http://x:9000" in tail
@@ -105,9 +105,9 @@ def test_plan_tail_contains_facts_block():
 
 def test_facts_block_uses_current_session_context(monkeypatch):
     """没有会话上下文时不注入噪音。"""
-    from agents.prompts import facts_block
+    from llm_chat_skill.agents.prompts import facts_block
 
-    monkeypatch.setattr("core.runtime.exec_context.get_exec_context", lambda: type(
+    monkeypatch.setattr("llm_chat_skill.core.runtime.exec_context.get_exec_context", lambda: type(
         "C", (), {"session_id": ""}
     )())
     assert facts_block() == ""
@@ -118,7 +118,7 @@ def test_facts_block_uses_current_session_context(monkeypatch):
 
 def test_facts_recovered_from_persisted_user_messages():
     """上下文被裁剪了，但库里还留着用户给过的地址 —— 事实要从那儿捞回来。"""
-    from core.memory.session_facts import facts_from_messages
+    from llm_chat_skill.core.memory.session_facts import facts_from_messages
 
     msgs = [
         type("M", (), {"role": "user", "content": (
@@ -132,7 +132,7 @@ def test_facts_recovered_from_persisted_user_messages():
 
 def test_recovered_facts_never_include_the_key():
     """从消息里捞事实，也不能把密钥明文写进账本。"""
-    from core.memory.session_facts import facts_from_messages
+    from llm_chat_skill.core.memory.session_facts import facts_from_messages
 
     msgs = [
         type("M", (), {"role": "user", "content": (
@@ -145,7 +145,7 @@ def test_recovered_facts_never_include_the_key():
 
 def test_ledger_facts_win_over_message_facts():
     """账本里的是"真实调用过的"，比消息里提到的更可信。"""
-    from core.memory.session_facts import merge_facts
+    from llm_chat_skill.core.memory.session_facts import merge_facts
 
     merged = merge_facts(
         {"base_url": "http://real:9000"},
@@ -165,8 +165,8 @@ def test_replay_of_real_session_recovers_endpoint(tmp_path, monkeypatch):
     到第 7 轮时上下文预算把早期消息整条丢弃 → agent 说"需要你提供
     base_url 和 api_key"。现在事实从**持久化的会话消息**里捞，不随窗口缩水。
     """
-    from core.memory.session_memory import SessionMemoryStore
-    from core.memory.session_facts import build_facts_block, facts_from_session
+    from llm_chat_skill.core.memory.session_memory import SessionMemoryStore
+    from llm_chat_skill.core.memory.session_facts import build_facts_block, facts_from_session
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     sid = "s-replay"
@@ -176,7 +176,7 @@ def test_replay_of_real_session_recovers_endpoint(tmp_path, monkeypatch):
         content="http://152.53.208.62:9000/ sk-xxxx 模型 Minimax-H3-768p-933-10s",
     )
     monkeypatch.setattr(
-        "core.memory.session_memory.get_session_memory_store", lambda: store
+        "llm_chat_skill.core.memory.session_memory.get_session_memory_store", lambda: store
     )
 
     facts = facts_from_session(sid)
@@ -192,9 +192,9 @@ def test_replay_of_real_session_recovers_endpoint(tmp_path, monkeypatch):
 
 def test_replay_context_window_drops_early_message_but_facts_survive(tmp_path, monkeypatch):
     """核心断言：上下文裁剪掉早期消息后，事实依然拿得回来。"""
-    from core.runtime.context import Context
-    from core.memory.session_memory import SessionMemoryStore
-    from core.memory.session_facts import facts_from_session
+    from llm_chat_skill.core.runtime.context import Context
+    from llm_chat_skill.core.memory.session_memory import SessionMemoryStore
+    from llm_chat_skill.core.memory.session_facts import facts_from_session
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     sid = "s-replay2"
@@ -203,7 +203,7 @@ def test_replay_context_window_drops_early_message_but_facts_survive(tmp_path, m
         content="http://152.53.208.62:9000/ sk-xxxx",
     )
     monkeypatch.setattr(
-        "core.memory.session_memory.get_session_memory_store", lambda: store
+        "llm_chat_skill.core.memory.session_memory.get_session_memory_store", lambda: store
     )
 
     # 造一个"窗口里只剩最近两轮"的上下文

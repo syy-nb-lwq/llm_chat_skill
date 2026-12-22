@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from infra import llm as llm_mod
-from infra.config import config
-from infra.providers.base import ChatDelta
+from llm_chat_skill.infra import llm as llm_mod
+from llm_chat_skill.infra.config import config
+from llm_chat_skill.infra.providers.base import ChatDelta
 
 
 class _FakeProvider:

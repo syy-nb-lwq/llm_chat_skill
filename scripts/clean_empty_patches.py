@@ -19,9 +19,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "src"))
 
-from core.skills.patch_maintenance import prune  # noqa: E402  (要先补 sys.path)
+from llm_chat_skill.core.skills.patch_maintenance import prune  # noqa: E402  (要先补 sys.path)
 
 
 def main(argv: list[str] | None = None) -> int:

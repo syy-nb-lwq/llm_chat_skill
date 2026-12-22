@@ -10,13 +10,13 @@ import os
 
 import pytest
 
-from core.subagents.agentkit.runtime import (
+from llm_chat_skill.core.subagents.agentkit.runtime import (
     CollaborationSession,
     SnapshotError,
     SnapshotVersionError,
 )
-from core.subagents.agentkit.store import SNAPSHOT_VERSION, OrchestrationStore
-from core.subagents import SubAgentPool
+from llm_chat_skill.core.subagents.agentkit.store import SNAPSHOT_VERSION, OrchestrationStore
+from llm_chat_skill.core.subagents import SubAgentPool
 
 
 def _params():
@@ -127,8 +127,8 @@ def test_c4_seq_continues_after_resume(tmp_path):
 # ============================================================
 
 def test_c5_resume_requires_session_id(monkeypatch):
-    from core.runtime.exec_context import set_exec_context, reset_exec_context
-    from tools.subagent_tool import ResumeSubAgentsTool
+    from llm_chat_skill.core.runtime.exec_context import set_exec_context, reset_exec_context
+    from llm_chat_skill.tools.subagent_tool import ResumeSubAgentsTool
 
     tokens = set_exec_context(session_id="")
     try:
@@ -144,9 +144,9 @@ def test_c5_resume_requires_session_id(monkeypatch):
 # ============================================================
 
 def test_c6_refuses_when_owner_alive(tmp_path, monkeypatch):
-    from core.runtime import exec_context
-    from core.subagents.agentkit import runtime as rt
-    from tools.subagent_tool import ResumeSubAgentsTool
+    from llm_chat_skill.core.runtime import exec_context
+    from llm_chat_skill.core.subagents.agentkit import runtime as rt
+    from llm_chat_skill.tools.subagent_tool import ResumeSubAgentsTool
 
     store, session, plan, _ = _interrupted_session(tmp_path)
     # 心跳新鲜 + pid 是本进程 → 视为"可能还在跑"
@@ -230,7 +230,7 @@ def test_c10_snapshot_is_json_serializable(tmp_path):
 # ============================================================
 
 def test_c11_list_resumable_summary(tmp_path):
-    from core.subagents.agentkit.runtime import list_resumable
+    from llm_chat_skill.core.subagents.agentkit.runtime import list_resumable
 
     store, session, plan, _ = _interrupted_session(tmp_path)
     items = list_resumable("s1", store=store)
@@ -244,7 +244,7 @@ def test_c11_list_resumable_summary(tmp_path):
 
 
 def test_c12_list_resumable_after_heartbeat_expires(tmp_path):
-    from core.subagents.agentkit.runtime import list_resumable
+    from llm_chat_skill.core.subagents.agentkit.runtime import list_resumable
 
     store, session, plan, _ = _interrupted_session(tmp_path)
     # 模拟"上一轮进程已经没了"：心跳很旧

@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
 KEY_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
@@ -32,7 +32,7 @@ def template_keys(path: Path) -> list[tuple[int, str]]:
 
 
 def config_keys() -> set[str]:
-    from infra.config import Config
+    from llm_chat_skill.infra.config import Config
 
     keys: set[str] = set()
     for name, field in Config.model_fields.items():

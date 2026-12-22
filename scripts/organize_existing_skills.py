@@ -25,9 +25,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from core.skills.skill_harvest import assess_method_quality, assess_value  # noqa: E402
+from llm_chat_skill.core.skills.skill_harvest import assess_method_quality, assess_value  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DRAFTS = ROOT / "memory" / "skills" / "drafts"
@@ -139,7 +139,7 @@ def new_id(name: str) -> str:
 
 
 def make_draft(cfg: dict, origin: str) -> dict:
-    from skills.models import Skill
+    from llm_chat_skill.skills.models import Skill
 
     q = assess_method_quality(
         cfg["method"], origin=origin[:200], patterns=cfg["patterns"]

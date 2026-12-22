@@ -39,9 +39,9 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
-from core.memory.memory import MemoryStore  # noqa: E402
+from llm_chat_skill.core.memory.memory import MemoryStore  # noqa: E402
 
 
 def _backup(base: Path) -> Path:

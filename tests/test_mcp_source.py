@@ -11,8 +11,8 @@ import json
 
 import pytest
 
-from tools.sources.base import SourceType
-from tools.sources.mcp_source import (
+from llm_chat_skill.tools.sources.base import SourceType
+from llm_chat_skill.tools.sources.mcp_source import (
     create_mcp_source,
     parse_mcp_servers,
     parse_server_command,
@@ -134,7 +134,7 @@ def test_parse_mcp_servers_skips_non_dict():
 @pytest.mark.asyncio
 async def test_connect_failure_is_recorded_not_raised():
     """连不上要能被状态机记录 —— 不能整个启动失败。"""
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.hub import ToolHub
 
     hub = ToolHub()
     src = create_mcp_source(
@@ -154,7 +154,7 @@ async def test_connect_failure_is_recorded_not_raised():
 @pytest.mark.asyncio
 async def test_connect_all_survives_one_bad_server():
     """一个服务器坏了,不能影响其它服务器的连接。"""
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.hub import ToolHub
 
     hub = ToolHub()
     hub.register_source(
@@ -183,7 +183,7 @@ def test_mcp_source_config_is_carried():
 
 def test_mcptool_schema_conversion():
     """MCP 的 inputSchema 要能转成项目的 ToolSchema。"""
-    from tools.sources.mcp_source import MCPTool
+    from llm_chat_skill.tools.sources.mcp_source import MCPTool
 
     src = create_mcp_source(name="x")
     tool = MCPTool(
@@ -213,7 +213,7 @@ def test_get_tool_schema_handles_raw_dict():
     原实现直接 `tool.schema()` → `AttributeError: 'dict' object has no
     attribute 'schema'`,连接成功后加载工具时炸掉。
     """
-    from tools.sources.mcp_source import MCPSource
+    from llm_chat_skill.tools.sources.mcp_source import MCPSource
 
     src = create_mcp_source(name="x")
     source = MCPSource(src)
@@ -369,7 +369,7 @@ async def test_initialize_does_not_read_response_twice(monkeypatch):
     第二次等一条永远不会来的消息,
     表现为**连接一直挂着**。
     """
-    import tools.sources.mcp_source as mod
+    import llm_chat_skill.tools.sources.mcp_source as mod
 
     source = create_mcp_source(name="x")
 

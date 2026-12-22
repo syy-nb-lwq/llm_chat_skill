@@ -16,8 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.runtime import session as session_mod
-from core.runtime.session import Session, SessionManager
+from llm_chat_skill.core.runtime import session as session_mod
+from llm_chat_skill.core.runtime.session import Session, SessionManager
 
 
 class _StubAgent:
@@ -150,8 +150,8 @@ async def test_gc_disposes_only_unreferenced_sessions():
 @pytest.mark.asyncio
 async def test_dispatcher_returns_without_waiting_for_turn(monkeypatch):
     """回调必须"投递即返回"：否则一次长回答会卡住所有人的 ping/init。"""
-    from api import websocket as wsh
-    from core.runtime.session import sessions
+    from llm_chat_skill.api import websocket as wsh
+    from llm_chat_skill.core.runtime.session import sessions
 
     async def slow_handle(self, user_input, on_event=None):
         await asyncio.sleep(0.5)

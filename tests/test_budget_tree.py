@@ -5,7 +5,7 @@
 """
 import pytest
 
-from core.runtime.budget_tree import (
+from llm_chat_skill.core.runtime.budget_tree import (
     BudgetNode,
     current_budget_node,
     make_root,

@@ -45,7 +45,7 @@
   - 纠正触发**上一轮重评**：撤销它的"成功"记录，记为失败并生成改进补丁
   - 新指标**答案采纳率** `adoption_rate = 1 − 被纠正轮数/评估轮数`（`GET /api/memory/stats`）
   - 纠正检测是**纯规则**（误判会污染记忆库，宁可漏判，不用 LLM）
-- **技能也有可信度台账**（`core/skill_quality.py`）：
+- **技能也有可信度台账**（`src/llm_chat_skill/core/skills/skill_quality.py`）：
   - 两类信号合账：验收样例（离线）+ 线上被纠正情况（真实）
   - 低于阈值**自动降级** —— 不再被 planner 选中；数据变好自动恢复
   - `GET /api/skills/quality` 看每个技能的通过率，前端显示「通过率 xx%」徽章
@@ -97,7 +97,7 @@
   - MCP 服务器是第三方进程 → **只应由管理员配置**
 - **意图识别只由 LLM 判定，不用规则猜说法**：
   - 实测（130 条标注）：规则+LLM **94.7%** vs 只有 LLM **97.7%** —— 规则在拖低准确率
-  - 规则退到「结构守卫」：只判空输入，其余全部走 L1（`core/llm_judge.py`）
+  - 规则退到「结构守卫」：只判空输入，其余全部走 L1（`src/llm_chat_skill/core/intents/llm_judge.py`）
   - 架构契约由 `tests/test_intent_architecture.py` 守着，防止规则偷偷回来
 - **有真机基线了**（DeepSeek `deepseek-flash`）：
   - L1 意图：开发集 38 条 **100%**，留出集+封存集（95 条）**96.3%**
@@ -126,8 +126,14 @@ OPENAI_API_KEY=your-key
 启动后端：
 
 ```bash
-python launch.py
+python -m pip install -e . --no-deps   # 安装一次（可编辑模式，改代码不用重装）
+python -m llm_chat_skill
 ```
+
+> 不想安装也可以临时指定 `PYTHONPATH`：
+> bash `PYTHONPATH=src python -m llm_chat_skill`；
+> PowerShell `$env:PYTHONPATH="src"; python -m llm_chat_skill`。
+> `pytest` 不受影响（`pytest.ini` 已配 `pythonpath = src`）。
 
 启动前端：
 
@@ -150,63 +156,63 @@ npm run dev
 
 ### 后端接入层
 
-- `backend/main.py`
+- `src/llm_chat_skill/api/app.py`
   - REST API
   - WebSocket / PubSub 路由
   - 启动时配置校验、Provider 初始化、ToolHub 初始化
   - 关闭时后台任务和工具资源回收
-- `backend/websocket_handler.py`
+- `src/llm_chat_skill/api/websocket.py`
   - `init/chat/reset/ping` 事件分发
-- `backend/session.py`
+- `src/llm_chat_skill/core/runtime/session.py`
   - 按 `client_id` 管理会话
   - 支持异步 dispose 回调
 
 ### 编排层
 
-- `core/agent.py`
+- `src/llm_chat_skill/core/runtime/agent.py`
   - 聚合 Manager / Learning / Orchestrator / DAG / Critic
   - `handle()` 是异步主入口
   - `chat()` 是同步适配入口
-- `agents/manager.py`
+- `src/llm_chat_skill/agents/manager.py`
   - 四层意图编排：L0 守卫层 → L1 闭集判别 → L2 规划 → L3 澄清
   - LLM 规划只负责"怎么做"，不再输出意图
-- `core/intent_labels.py`
+- `src/llm_chat_skill/core/intents/intent_labels.py`
   - 意图闭集（6 标签）与任务子类（6 种）、标签定义 / 正例 / 易混反例
-- `core/llm_judge.py`
+- `src/llm_chat_skill/core/intents/llm_judge.py`
   - L1 闭集分类器：一次 LLM 调用，输出标签 + 置信度 + 槽位
-- `core/intent_detector.py`
+- `src/llm_chat_skill/core/intents/intent_detector.py`
   - L0 守卫层：结构化规则，只"证明强意图"，不定案就交 L1
-- `core/clarifier.py`
+- `src/llm_chat_skill/core/intents/clarifier.py`
   - L3 澄清层：意图不明时生成**一个**带候选项的问题（连续澄清上限 1 轮）
-- `core/memory_writer.py`
+- `src/llm_chat_skill/core/memory/memory_writer.py`
   - 用户画像写入管线：**LLM 抽取**（证据校验）→ 敏感检查 → 去重/冲突 → 入库
-- `core/semantic_memory.py`
+- `src/llm_chat_skill/core/memory/semantic_memory.py`
   - 长期记忆混合检索（向量 + FTS + CJK，RRF 融合）、画像常驻注入块、遗忘
-- `core/text_match.py`
+- `src/llm_chat_skill/core/memory/text_match.py`
   - CJK 二元组切分与命中打分（FTS5 切不开汉字，长期记忆检索靠它）
-- `core/trace.py`
+- `src/llm_chat_skill/core/runtime/trace.py`
   - 每轮分阶段耗时记录（plan / tools / generate / first_token / total）
-- `core/sqlite_util.py`
+- `src/llm_chat_skill/infra/db/pool.py`
   - SQLite 连接工厂：WAL + `busy_timeout`（并发写的前提）
-- `core/correction.py`
+- `src/llm_chat_skill/core/runtime/correction.py`
   - 用户纠正检测（纯规则）：识别「不对/应该是/重来/太啰嗦」等纠正语，
     并要求存在上一条非空回答才判定为纠正
-- `core/skill_quality.py`
+- `src/llm_chat_skill/core/skills/skill_quality.py`
   - 技能质量账本：验收样例通过率 + 线上采纳率 → 低通过率技能自动降级
-- `agents/learning.py`
+- `src/llm_chat_skill/agents/learning.py`
   - DAG 执行
   - 重试、超时、变量替换
-- `agents/orchestrator.py`
+- `src/llm_chat_skill/agents/orchestrator.py`
   - 流式响应
   - 上下文整合
   - **用户画像进 system prompt**（回答风格偏好在这里才真正生效）
 
 ### 能力层
 
-- `skills/`
+- `src/llm_chat_skill/skills/`
   - 技能加载、匹配、版本管理、持久化更新
   - 技能 YAML 可带 `regression:` 回归样例，发布新版本前用它验证没有退化
-- `tools/`
+- `src/llm_chat_skill/tools/`
   - `weather_query`
   - `web_search`
   - `ToolHub` 统一管理与关闭资源
@@ -299,7 +305,7 @@ regression:
 - `trace_id` 在 `__init__` 生成，同 session 多轮失败记录互相覆盖（改为每次 `handle()` 生成 `execution_id`）
 - 执行记录缺真实工具名 / retry / fallback / latency（`build_execution_context` 支持 `task_specs`）
 - 工具结果 `meta` 缺 `attempts` / `latency_ms` / `timeout_s` / `fallback_to`
-- `infra/auth.py` 完全没接线（历史问题；鉴权体系后来整体移除，见「本地单用户化」）
+- `src/llm_chat_skill/infra/auth.py` 完全没接线（历史问题；鉴权体系后来整体移除，见「本地单用户化」）
 - 规划 schema 硬编码工具枚举，MCP / 自注册工具无法被选中（改为从 `ToolHub` 动态生成）
 - 补丁审批原地改写技能 YAML，破坏版本历史（改为生成新版本并切 `active`）
 - 技能删除用通配符匹配，`delete demo` 会连 `demo2` 一起删掉（改为精确文件名匹配）
@@ -313,7 +319,7 @@ regression:
 - 教导关键词含 `要`/`遇到`/`以后` 等泛词，`遇到雨天要带伞` 被判成教导（改为结构化正则 + 排除规则）
 - 工具关键词把 `搜索` 当强词，`搜索是一个动词吗` 被判成搜索任务（拆强弱关键词 + 元问题拦截）
 - 会话内容只在内存里，服务重启 / 浏览器刷新后上下文全丢，"回来继续问答"无法实现
-  （新增 `core/session_memory.py` 全量落库 + 会话恢复 + 归属校验）
+  （新增 `src/llm_chat_skill/core/memory/session_memory.py` 全量落库 + 会话恢复 + 归属校验）
 
 ## 开发命令
 
@@ -326,22 +332,25 @@ pytest -q
 局部语法检查：
 
 ```bash
-python -m compileall backend agents core skills tools ui infra
+python -m compileall src/llm_chat_skill
 ```
 
 ## 目录概览
 
 ```text
-backend/    FastAPI、Session、WebSocket 分发
-frontend/   Vue 3 前端
-agents/     Manager / Learning / Orchestrator / Trainer
-core/       Agent、DAG、Context、Critic、Memory、SessionMemory
-skills/     技能模型、加载、注册、存储
-tools/      工具实现与 ToolHub
-infra/      配置、日志、LLM Provider
-ui/         Streamlit / CLI
-tests/      pytest
-docs/       设计文档
+src/llm_chat_skill/  Python 代码包（src layout）
+  api/               FastAPI 路由、生命周期、WebSocket 分发
+  core/              runtime/ memory/ intents/ skills/ policy/ subagents/
+  agents/            Manager / Learning / Orchestrator / Trainer
+  skills/            技能模型、加载、注册、存储
+  tools/             工具实现与 ToolHub
+  infra/             配置、日志、LLM Provider、db/
+  launch.py          启动入口（python -m llm_chat_skill）
+frontend/            Vue 3 前端
+ui/                  Streamlit / CLI
+scripts/             运维与校验脚本（事件生成、棘轮、迁移）
+tests/               pytest
+docs/                设计文档
 ```
 
 ## 说明

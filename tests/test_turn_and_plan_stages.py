@@ -23,9 +23,9 @@ import pathlib
 
 import pytest
 
-from core.intents.intent_labels import IntentLabel
-from core.intents.llm_judge import IntentDecision
-from core.runtime.turn_context import TurnContext
+from llm_chat_skill.core.intents.intent_labels import IntentLabel
+from llm_chat_skill.core.intents.llm_judge import IntentDecision
+from llm_chat_skill.core.runtime.turn_context import TurnContext
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -67,7 +67,7 @@ def _agent_method(name):
     # stage 方法在 core/runtime/agent*.py（A4 拆出的同目录 mixin 模块）。
     # 这里按"主文件优先"的顺序查找，保证 `handle` 仍必须留在 agent.py。
     for filename in ("agent.py", "agent_turn.py", "agent_intents.py", "agent_memory.py"):
-        src = (ROOT / "core" / "runtime" / filename).read_text(encoding="utf-8")
+        src = (ROOT / "src" / "llm_chat_skill" / "core" / "runtime" / filename).read_text(encoding="utf-8")
         tree = ast.parse(src)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
@@ -119,7 +119,7 @@ def test_every_stage_is_its_own_method():
 
 
 def test_manager_plan_stays_small():
-    src = (ROOT / "agents" / "manager.py").read_text(encoding="utf-8")
+    src = (ROOT / "src" / "llm_chat_skill" / "agents" / "manager.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "plan":
@@ -136,7 +136,7 @@ def test_manager_plan_stays_small():
 @pytest.mark.asyncio
 async def test_guard_stage_handles_empty_input():
     """L0 只认结构事实：空输入 → 澄清，不需要 LLM。"""
-    from agents.manager import IntentType, ManagerAgent
+    from llm_chat_skill.agents.manager import IntentType, ManagerAgent
 
     decided = ManagerAgent()._guard_plan("   ", None)
     assert decided is not None
@@ -147,7 +147,7 @@ async def test_guard_stage_handles_empty_input():
 @pytest.mark.asyncio
 async def test_guard_stage_leaves_normal_input_to_l1():
     """正常输入 L0 不插手 —— 这条是防"又加回猜话的规则"。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     assert ManagerAgent()._guard_plan("帮我查一下厦门今天的天气", None) is None
 
@@ -155,8 +155,8 @@ async def test_guard_stage_leaves_normal_input_to_l1():
 @pytest.mark.asyncio
 async def test_l1_low_confidence_escalates_to_l2(monkeypatch):
     """低置信不定案，但要把判断带下去当 L2 的强约束。"""
-    from agents import manager as mgr_mod
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents import manager as mgr_mod
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     decision = IntentDecision(label=IntentLabel.CHITCHAT, confidence=0.3, reason="含糊")
 
@@ -171,8 +171,8 @@ async def test_l1_low_confidence_escalates_to_l2(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_l1_high_confidence_non_task_settles(monkeypatch):
-    from agents import manager as mgr_mod
-    from agents.manager import IntentType, ManagerAgent
+    from llm_chat_skill.agents import manager as mgr_mod
+    from llm_chat_skill.agents.manager import IntentType, ManagerAgent
 
     decision = IntentDecision(
         label=IntentLabel.CHITCHAT, confidence=0.95, reason="在打招呼"
@@ -191,8 +191,8 @@ async def test_l1_high_confidence_non_task_settles(monkeypatch):
 @pytest.mark.asyncio
 async def test_l1_high_confidence_task_goes_to_l2(monkeypatch):
     """task 高置信也不在 L1 定案 —— 意图归 L1，动作归 L2。"""
-    from agents import manager as mgr_mod
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents import manager as mgr_mod
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     decision = IntentDecision(label=IntentLabel.TASK, confidence=0.95)
 
@@ -206,7 +206,7 @@ async def test_l1_high_confidence_task_goes_to_l2(monkeypatch):
 
 def test_fallback_plan_marks_uncertainty():
     """L2 也没产出时，兜底要如实标"不确定"，不能假装很确定。"""
-    from agents.manager import IntentType, ManagerAgent
+    from llm_chat_skill.agents.manager import IntentType, ManagerAgent
 
     decision = IntentDecision(label=IntentLabel.TASK, confidence=0.4)
     plan = ManagerAgent._fallback_plan(decision)

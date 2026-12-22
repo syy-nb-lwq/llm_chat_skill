@@ -20,8 +20,8 @@ import pytest
 @pytest.fixture
 def artifact_client(tmp_path, monkeypatch):
     """带独立工作区的后端。"""
-    import api.routes.artifacts as bm
-    from api.app import app
+    import llm_chat_skill.api.routes.artifacts as bm
+    from llm_chat_skill.api.app import app
     from fastapi.testclient import TestClient
 
     ws = tmp_path / "workspace"
@@ -95,7 +95,7 @@ def test_traversal_is_blocked(artifact_client, bad):
 
     反斜杠变体也要挡:Windows 上 `..\\..\\` 和 `../../` 等价。
     """
-    from api.routes.artifacts import _resolve_artifact
+    from llm_chat_skill.api.routes.artifacts import _resolve_artifact
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc:
@@ -130,8 +130,8 @@ def test_list_artifacts(artifact_client):
 # ============================================================
 
 def test_collect_artifacts_from_tool_results():
-    from core.runtime.agent import Agent
-    from tools.base import ToolResult
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.tools.base import ToolResult
 
     results = {
         "t1": ToolResult(success=True, data={"artifacts": [
@@ -147,8 +147,8 @@ def test_collect_artifacts_from_tool_results():
 
 def test_collect_artifacts_dedupes():
     """同一个文件被两个工具都报了,只留一条。"""
-    from core.runtime.agent import Agent
-    from tools.base import ToolResult
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.tools.base import ToolResult
 
     item = {"name": "x.txt", "path": "x.txt", "size": 1}
     results = {
@@ -159,8 +159,8 @@ def test_collect_artifacts_dedupes():
 
 
 def test_collect_artifacts_tolerates_bad_shapes():
-    from core.runtime.agent import Agent
-    from tools.base import ToolResult
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.tools.base import ToolResult
 
     results = {
         "t1": ToolResult(success=True, data={"artifacts": "not-a-list"}),
@@ -178,7 +178,7 @@ async def test_python_exec_artifact_path_is_relative(tmp_path, monkeypatch):
     `/api/artifacts/D:/.../a.txt` —— 前端点开就是 404。
     接口是 `/api/artifacts/{相对路径}`,所以这里必须对齐。
     """
-    import tools.python_exec as pe
+    import llm_chat_skill.tools.python_exec as pe
 
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -197,7 +197,7 @@ async def test_python_exec_artifact_path_is_relative(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_write_script_returns_artifact(tmp_path, monkeypatch):
     """脚本本身也是交付物 —— 前端要能下载它。"""
-    import tools.script_writer as sw
+    import llm_chat_skill.tools.script_writer as sw
 
     ws = tmp_path / "workspace"
     ws.mkdir()
@@ -217,7 +217,7 @@ async def test_write_script_returns_artifact(tmp_path, monkeypatch):
 @pytest.fixture
 def fake_push(monkeypatch):
     """拦掉真实 publish,记录推出去的事件。"""
-    import api.websocket as wh
+    import llm_chat_skill.api.websocket as wh
 
     sent = []
 
@@ -231,7 +231,7 @@ def fake_push(monkeypatch):
 @pytest.mark.asyncio
 async def test_deltas_are_coalesced(fake_push):
     """1500 个单字增量应该被合并成少数几次推送。"""
-    from api.websocket import DeltaCoalescer
+    from llm_chat_skill.api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     for _ in range(1500):
@@ -247,7 +247,7 @@ async def test_deltas_are_coalesced(fake_push):
 
 @pytest.mark.asyncio
 async def test_coalescer_preserves_content_exactly(fake_push):
-    from api.websocket import DeltaCoalescer
+    from llm_chat_skill.api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     chunks = [f"片段{i}," for i in range(300)]
@@ -265,7 +265,7 @@ async def test_non_delta_event_flushes_first(fake_push):
 
     否则前端会先渲染最终回答,再收到零散增量 —— 画面倒流。
     """
-    from api.websocket import DeltaCoalescer
+    from llm_chat_skill.api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     await b.send("message_delta", {"delta": "前半段"})
@@ -278,7 +278,7 @@ async def test_non_delta_event_flushes_first(fake_push):
 
 @pytest.mark.asyncio
 async def test_flush_is_idempotent(fake_push):
-    from api.websocket import DeltaCoalescer
+    from llm_chat_skill.api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     await b.send("message_delta", {"delta": "x"})
@@ -290,7 +290,7 @@ async def test_flush_is_idempotent(fake_push):
 
 @pytest.mark.asyncio
 async def test_empty_delta_ignored(fake_push):
-    from api.websocket import DeltaCoalescer
+    from llm_chat_skill.api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1")
     await b.send("message_delta", {"delta": ""})
@@ -302,7 +302,7 @@ async def test_empty_delta_ignored(fake_push):
 @pytest.mark.asyncio
 async def test_coalescer_has_time_based_flush(fake_push):
     """流很慢时,不能一直攒着不发 —— 超过间隔就要推出去。"""
-    from api.websocket import DeltaCoalescer
+    from llm_chat_skill.api.websocket import DeltaCoalescer
 
     b = DeltaCoalescer("c1", max_chars=10_000, max_interval=0.05)
     await b.send("message_delta", {"delta": "a"})

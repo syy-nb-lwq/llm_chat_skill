@@ -15,10 +15,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from core.skills.skill_harvest import SkillDraftStore, harvest  # noqa: E402
-from core.skills.skill_ledger import CompetenceLedger  # noqa: E402
+from llm_chat_skill.core.skills.skill_harvest import SkillDraftStore, harvest  # noqa: E402
+from llm_chat_skill.core.skills.skill_ledger import CompetenceLedger  # noqa: E402
 
 
 class FakeResult:

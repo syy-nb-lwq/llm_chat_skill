@@ -20,9 +20,10 @@ from pathlib import Path
 
 import pytest
 
-from core.runtime import events as ev_mod
+from llm_chat_skill.core.runtime import events as ev_mod
 
 ROOT = Path(__file__).resolve().parent.parent
+PKG = ROOT / "src" / "llm_chat_skill"
 BACKEND_DIRS = ["core", "agents", "tools", "skills", "api", "infra"]
 FRONTEND_SRC = ROOT / "frontend" / "src"
 EVENTS_JS = FRONTEND_SRC / "events.js"
@@ -50,7 +51,7 @@ FRONTEND_CONST_RE = re.compile(r"\bEV\.(?P<name>[A-Z][A-Z0-9_]*)\b")
 
 def _iter_backend_files():
     for d in BACKEND_DIRS:
-        for path in (ROOT / d).rglob("*.py"):
+        for path in (PKG / d).rglob("*.py"):
             if "__pycache__" in path.parts:
                 continue
             yield path

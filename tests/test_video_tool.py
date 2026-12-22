@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-import tools.video as video
+import llm_chat_skill.tools.video as video
 
 
 def _ffmpeg_or_skip():
@@ -44,7 +44,7 @@ def clips(tmp_path, monkeypatch):
     proj = tmp_path / "proj"
     proj.mkdir()
 
-    monkeypatch.setattr("tools.script_writer.workspace_dir", lambda: ws)
+    monkeypatch.setattr("llm_chat_skill.tools.script_writer.workspace_dir", lambda: ws)
     monkeypatch.setattr(video, "_authorized_roots", lambda: [ws, proj])
 
     a = _make_clip(ffmpeg, proj / "a.mp4", 1)
@@ -139,7 +139,7 @@ def test_concat_handles_mismatched_resolution(tmp_path, monkeypatch):
     ws.mkdir()
     proj = tmp_path / "proj"
     proj.mkdir()
-    monkeypatch.setattr("tools.script_writer.workspace_dir", lambda: ws)
+    monkeypatch.setattr("llm_chat_skill.tools.script_writer.workspace_dir", lambda: ws)
     monkeypatch.setattr(video, "_authorized_roots", lambda: [ws, proj])
 
     a = _make_clip(ffmpeg, proj / "a.mp4", 1, "320x240")
@@ -155,7 +155,7 @@ def test_concat_handles_mismatched_resolution(tmp_path, monkeypatch):
 
 
 def test_tools_registered():
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     names = get_tool_hub().names()
     assert "video_concat" in names

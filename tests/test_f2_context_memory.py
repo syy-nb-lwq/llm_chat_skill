@@ -11,22 +11,22 @@
 """
 import pytest
 
-from core.subagents.agentkit.blackboard import Blackboard
-from core.subagents.agentkit.context import (
+from llm_chat_skill.core.subagents.agentkit.blackboard import Blackboard
+from llm_chat_skill.core.subagents.agentkit.context import (
     SOURCE_BRIEF,
     SOURCE_MEMORY,
     SOURCE_TOOL,
     ContextAssembler,
     ContextBlock,
 )
-from core.subagents.agentkit.memory import MemoryFacade, MemoryPermissionError
-from core.subagents.agentkit.roles import default_roles
-from core.runtime.exec_context import reset_exec_context, set_exec_context
+from llm_chat_skill.core.subagents.agentkit.memory import MemoryFacade, MemoryPermissionError
+from llm_chat_skill.core.subagents.agentkit.roles import default_roles
+from llm_chat_skill.core.runtime.exec_context import reset_exec_context, set_exec_context
 
 
 @pytest.fixture
 def db(tmp_path):
-    from core.memory.memory_db import MemoryDB
+    from llm_chat_skill.core.memory.memory_db import MemoryDB
 
     return MemoryDB(db_path=tmp_path / "memories.db")
 
@@ -177,8 +177,8 @@ def test_budget_trims_and_records_what_was_dropped():
 
 def test_context_builder_produces_smaller_injection_when_info_is_scarce(tmp_path, monkeypatch):
     """同一个子任务，信息多少会改变注入量 —— 这就是"按需"。"""
-    from core.subagents.agentkit.sources import ContextBuilder
-    from core.memory.memory_db import MemoryDB
+    from llm_chat_skill.core.subagents.agentkit.sources import ContextBuilder
+    from llm_chat_skill.core.memory.memory_db import MemoryDB
 
     db = MemoryDB(db_path=tmp_path / "memories.db")
     facade = MemoryFacade(db=db)
@@ -203,8 +203,8 @@ def test_context_builder_produces_smaller_injection_when_info_is_scarce(tmp_path
 
 def test_context_builder_writes_injection_log(tmp_path, monkeypatch):
     """注入日志：复盘时第一件事就是看它。"""
-    import core.policy.audit as audit_mod
-    from core.subagents.agentkit.sources import ContextBuilder
+    import llm_chat_skill.core.policy.audit as audit_mod
+    from llm_chat_skill.core.subagents.agentkit.sources import ContextBuilder
 
     lines = []
 
@@ -226,8 +226,8 @@ def test_context_builder_writes_injection_log(tmp_path, monkeypatch):
 # ============================================================
 
 def _manager():
-    from agents.manager import ManagerAgent
-    from infra.logger import get_logger
+    from llm_chat_skill.agents.manager import ManagerAgent
+    from llm_chat_skill.infra.logger import get_logger
 
     mgr = ManagerAgent.__new__(ManagerAgent)
     mgr.logger = get_logger()
@@ -237,8 +237,8 @@ def _manager():
 
 def test_allowed_tools_narrows_the_tool_table(monkeypatch):
     """角色白名单 → planner 只看得到这些工具。"""
-    import tools.hub as hub_mod
-    from agents.manager import _plan_allowed_tools
+    import llm_chat_skill.tools.hub as hub_mod
+    from llm_chat_skill.agents.manager import _plan_allowed_tools
 
     fake = type("H", (), {"names": staticmethod(lambda: ["web_search", "web_fetch", "python_exec"])})()
     monkeypatch.setattr(hub_mod, "get_tool_hub", lambda: fake)
@@ -261,7 +261,7 @@ def test_allowed_tools_narrows_the_tool_table(monkeypatch):
 
 def test_context_blocks_replace_full_history(monkeypatch):
     """给了上下文块 → 提示词里用块，不再是主对话全量历史。"""
-    from agents.manager import _plan_context_blocks
+    from llm_chat_skill.agents.manager import _plan_context_blocks
 
     class _Ctx:
         def to_llm_messages(self, **kwargs):
@@ -300,7 +300,7 @@ def test_context_blocks_replace_full_history(monkeypatch):
 # ============================================================
 
 def test_unknown_role_falls_back_to_generalist():
-    from core.subagents import SubAgentPool
+    from llm_chat_skill.core.subagents import SubAgentPool
 
     pool = SubAgentPool()
     role = pool._resolve_role("不存在的岗位")
@@ -308,7 +308,7 @@ def test_unknown_role_falls_back_to_generalist():
 
 
 def test_named_role_is_resolved():
-    from core.subagents import SubAgentPool
+    from llm_chat_skill.core.subagents import SubAgentPool
 
     pool = SubAgentPool()
     role = pool._resolve_role("researcher")
@@ -317,7 +317,7 @@ def test_named_role_is_resolved():
 
 
 def test_allowed_tools_excludes_blocked_and_unregistered(monkeypatch):
-    from core.subagents import SubAgentPool
+    from llm_chat_skill.core.subagents import SubAgentPool
 
     pool = SubAgentPool()
     monkeypatch.setattr(

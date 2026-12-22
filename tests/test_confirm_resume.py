@@ -13,7 +13,7 @@
 """
 import pytest
 
-from agents.confirm import (
+from llm_chat_skill.agents.confirm import (
     clip_head_tail,
     confirm_resumes_pending,
     looks_like_confirm,
@@ -128,7 +128,7 @@ def test_clip_never_exceeds_limit(size):
 @pytest.mark.asyncio
 async def test_manager_routes_confirm_to_planning(monkeypatch):
     """"按你说的来"不能被 L1 判成闲聊 → 0 工具 → 又问一遍。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     calls = {"l1": 0, "llm_plan": 0}
 
@@ -139,7 +139,7 @@ async def test_manager_routes_confirm_to_planning(monkeypatch):
     async def _fake_plan(self, user_input, context=None, **kwargs):
         calls["llm_plan"] += 1
         assert "确认" in (kwargs.get("constraint_block") or "")
-        from agents.manager_types import IntentType, PlanResult
+        from llm_chat_skill.agents.manager_types import IntentType, PlanResult
 
         return PlanResult(
             intent=IntentType.TASK,
@@ -149,8 +149,8 @@ async def test_manager_routes_confirm_to_planning(monkeypatch):
             intent_layer="L2",
         )
 
-    monkeypatch.setattr("agents.manager.ManagerAgent._l1_plan", _fake_l1)
-    monkeypatch.setattr("agents.manager.ManagerAgent._llm_plan", _fake_plan)
+    monkeypatch.setattr("llm_chat_skill.agents.manager.ManagerAgent._l1_plan", _fake_l1)
+    monkeypatch.setattr("llm_chat_skill.agents.manager.ManagerAgent._llm_plan", _fake_plan)
 
     ctx = _Ctx([
         _Msg("user", "先写剧本再生成视频"),
@@ -165,12 +165,12 @@ async def test_manager_routes_confirm_to_planning(monkeypatch):
 @pytest.mark.asyncio
 async def test_manager_does_not_hijack_plain_chitchat(monkeypatch):
     """没有待确认方案时，"好的"仍然走原路径（不能劫持闲聊）。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     async def _fake_l1(self, user_input, context=None):
-        from core.intents.llm_judge import IntentDecision
-        from core.intents.intent_labels import IntentLabel
-        from agents.manager_types import IntentType, PlanResult
+        from llm_chat_skill.core.intents.llm_judge import IntentDecision
+        from llm_chat_skill.core.intents.intent_labels import IntentLabel
+        from llm_chat_skill.agents.manager_types import IntentType, PlanResult
 
         return (
             IntentDecision(IntentLabel.CHITCHAT, 0.95, "闲聊"),
@@ -183,7 +183,7 @@ async def test_manager_does_not_hijack_plain_chitchat(monkeypatch):
             ),
         )
 
-    monkeypatch.setattr("agents.manager.ManagerAgent._l1_plan", _fake_l1)
+    monkeypatch.setattr("llm_chat_skill.agents.manager.ManagerAgent._l1_plan", _fake_l1)
     ctx = _Ctx([
         _Msg("user", "你好"),
         _Msg("assistant", "你好，有什么可以帮你的？"),

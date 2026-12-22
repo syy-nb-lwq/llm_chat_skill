@@ -3,8 +3,8 @@
 用户要求：子智能体执行任务应先找 skill，skill 里就带着该用的 tool，
 用它裁剪工具集。这样上下文更短，也避免模型在全量工具里选错（工具漂移）。
 """
-from core.subagents import SubAgentPool
-from skills.models import Skill
+from llm_chat_skill.core.subagents import SubAgentPool
+from llm_chat_skill.skills.models import Skill
 
 
 class FakeStore:
@@ -16,7 +16,7 @@ class FakeStore:
 
 
 def _patch_store(monkeypatch, matched):
-    import skills.manager as m
+    import llm_chat_skill.skills.manager as m
 
     monkeypatch.setattr(m, "get_skill_store", lambda: FakeStore(matched))
     # subagents 里是 `from skills.manager import get_skill_store`（函数内导入），

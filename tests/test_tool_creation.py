@@ -17,7 +17,7 @@ create_tool 提案 → 静态校验 → 风险分级 → 跑测试用例 → 发
 
 import pytest
 
-from tools.proposal import (
+from llm_chat_skill.tools.proposal import (
     RISK_HIGH,
     RISK_LOW,
     STATUS_PENDING,
@@ -38,8 +38,8 @@ from tools.proposal import (
 @pytest.fixture(autouse=True)
 def isolate_workspace(tmp_path, monkeypatch):
     """把产物工作区隔离到 tmp —— 否则测试会往真实 `memory/workspace` 写文件。"""
-    import tools.python_exec as pe
-    import tools.script_writer as sw
+    import llm_chat_skill.tools.python_exec as pe
+    import llm_chat_skill.tools.script_writer as sw
 
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
@@ -190,7 +190,7 @@ def test_code_risk_follows_code_exec_flag(monkeypatch):
     再给一个代码工具并没有扩大攻击面；卡人批只是白白增加摩擦。
     反过来关掉执行时，代码工具根本跑不起来 → 判 high（等于拒绝）。
     """
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     p = ToolProposal(name="c_tool", description="x", kind="code",
                      implementation="return 1")
@@ -203,7 +203,7 @@ def test_code_risk_follows_code_exec_flag(monkeypatch):
 
 
 def test_script_kind_is_medium(monkeypatch):
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "code_exec_enabled", True)
     p = ToolProposal(name="s_tool", description="x", kind="script",
@@ -280,7 +280,7 @@ async def test_script_tool_reports_error():
 
 @pytest.mark.asyncio
 async def test_declarative_http_builds_request():
-    from tools.declarative import DeclarativeHttpTool
+    from llm_chat_skill.tools.declarative import DeclarativeHttpTool
 
     captured = {}
 
@@ -319,7 +319,7 @@ async def test_declarative_http_builds_request():
 
 @pytest.mark.asyncio
 async def test_declarative_http_missing_param_errors():
-    from tools.declarative import DeclarativeHttpTool
+    from llm_chat_skill.tools.declarative import DeclarativeHttpTool
 
     p = _http(url_template="https://api.example.com/{city}")
     p.params = [{"name": "city", "required": True}]
@@ -330,7 +330,7 @@ async def test_declarative_http_missing_param_errors():
 
 
 def test_extract_by_path():
-    from tools.declarative import extract_by_path
+    from llm_chat_skill.tools.declarative import extract_by_path
 
     payload = {"data": {"items": [{"v": 1}, {"v": 2}]}}
     assert extract_by_path(payload, "data.items[1].v") == 2
@@ -365,7 +365,7 @@ class _FakeHub:
 
 
 def test_publish_registers_tool(tmp_path, monkeypatch):
-    import tools.proposal as mod
+    import llm_chat_skill.tools.proposal as mod
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
@@ -381,7 +381,7 @@ def test_publish_registers_tool(tmp_path, monkeypatch):
 
 def test_restore_published_after_restart(tmp_path, monkeypatch):
     """**跨重启必须恢复** —— 否则"能力自增长"是假的。"""
-    import tools.proposal as mod
+    import llm_chat_skill.tools.proposal as mod
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
@@ -398,7 +398,7 @@ def test_restore_published_after_restart(tmp_path, monkeypatch):
 
 
 def test_restore_skips_already_registered(tmp_path, monkeypatch):
-    import tools.proposal as mod
+    import llm_chat_skill.tools.proposal as mod
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
@@ -412,7 +412,7 @@ def test_restore_skips_already_registered(tmp_path, monkeypatch):
 
 
 def test_approve_high_risk_proposal(tmp_path, monkeypatch):
-    import tools.proposal as mod
+    import llm_chat_skill.tools.proposal as mod
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
@@ -430,7 +430,7 @@ def test_approve_high_risk_proposal(tmp_path, monkeypatch):
 
 
 def test_reject_proposal(tmp_path, monkeypatch):
-    import tools.proposal as mod
+    import llm_chat_skill.tools.proposal as mod
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
@@ -462,8 +462,8 @@ async def test_dynamically_registered_tool_is_callable():
 
     修法：Python 工具直接执行实例，不绕源。
     """
-    from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.base import Tool, ToolParam, ToolResult, ToolSchema
+    from llm_chat_skill.tools.hub import ToolHub
 
     class EchoTool(Tool):
         name = "echo_dynamic"
@@ -488,8 +488,8 @@ async def test_dynamically_registered_tool_is_callable():
 @pytest.mark.asyncio
 async def test_hub_call_tool_emits_events_for_python_tools():
     """绕过 source 之后,事件还是要照常发 —— 否则前端流转面板会少一段。"""
-    from tools.base import Tool, ToolResult, ToolSchema
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.base import Tool, ToolResult, ToolSchema
+    from llm_chat_skill.tools.hub import ToolHub
 
     class T(Tool):
         name = "evt_tool"
@@ -519,13 +519,13 @@ async def test_hub_call_tool_emits_events_for_python_tools():
 
 @pytest.fixture
 def api_client(tmp_path, monkeypatch):
-    import tools.proposal as mod
+    import llm_chat_skill.tools.proposal as mod
     from fastapi.testclient import TestClient
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
 
-    from api.app import app
+    from llm_chat_skill.api.app import app
 
     with TestClient(app) as c:
         yield c, store
@@ -560,7 +560,7 @@ def test_list_proposals_filter_by_status(api_client):
 def test_approve_needs_no_owner_token(api_client, monkeypatch):
     """本地单用户：批准工具无需令牌。"""
     c, store = api_client
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "owner_token", "secret-owner")
     p = _http(method="POST")
@@ -573,8 +573,8 @@ def test_approve_needs_no_owner_token(api_client, monkeypatch):
 
 def test_approve_endpoint_publishes(api_client, monkeypatch):
     c, store = api_client
-    from infra.config import config
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.infra.config import config
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     monkeypatch.setattr(config, "owner_token", "")
     p = _http(name="api_ok_tool", method="POST")
@@ -590,7 +590,7 @@ def test_approve_endpoint_publishes(api_client, monkeypatch):
 
 def test_reject_endpoint(api_client, monkeypatch):
     c, store = api_client
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "owner_token", "")
     p = _http(name="api_rej_tool")
@@ -604,7 +604,7 @@ def test_reject_endpoint(api_client, monkeypatch):
 
 def test_delete_proposal(api_client, monkeypatch):
     c, store = api_client
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "owner_token", "")
     p = _http(name="api_del_tool")

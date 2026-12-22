@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
 @pytest.fixture
 def client():
-    from api.app import app
+    from llm_chat_skill.api.app import app
 
     with TestClient(app) as test_client:
         yield test_client
@@ -55,7 +55,7 @@ def test_delete_skill_not_found(client):
 
 
 def test_delete_and_reload_skill(client, tmp_path):
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     original = mgr._store
     skills_dir = tmp_path / "skills"
@@ -93,7 +93,7 @@ def test_delete_and_reload_skill(client, tmp_path):
 
 
 def test_delete_specific_skill_version(client, tmp_path):
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     original = mgr._store
     skills_dir = tmp_path / "skills"
@@ -120,7 +120,7 @@ def test_delete_specific_skill_version(client, tmp_path):
 
 
 def test_feature_toggle_round_trip(client, monkeypatch):
-    from api import lifecycle as lifecycle_mod
+    from llm_chat_skill.api import lifecycle as lifecycle_mod
 
     async def noop(*_args, **_kwargs):
         return None
@@ -148,9 +148,9 @@ def test_feature_toggle_round_trip(client, monkeypatch):
 
 
 def test_approve_patch_persists_skill_method(client, tmp_path, monkeypatch):
-    import core.memory.memory as memory_mod
-    import skills.manager as mgr
-    from core.memory.memory import MemoryStore
+    import llm_chat_skill.core.memory.memory as memory_mod
+    import llm_chat_skill.skills.manager as mgr
+    from llm_chat_skill.core.memory.memory import MemoryStore
 
     original_store = mgr._store
     original_memory_store = memory_mod._memory_store
@@ -164,7 +164,7 @@ def test_approve_patch_persists_skill_method(client, tmp_path, monkeypatch):
     )
 
     memory_store = MemoryStore(base_path=tmp_path / "memory")
-    from core.memory.memory import SkillPatch
+    from llm_chat_skill.core.memory.memory import SkillPatch
 
     memory_store.add_pending_patch(
         SkillPatch(
@@ -187,7 +187,7 @@ def test_approve_patch_persists_skill_method(client, tmp_path, monkeypatch):
     mgr.reset_skill_store()
     mgr._store = mgr.SkillStore(str(skills_dir))
     monkeypatch.setattr(memory_mod, "_memory_store", memory_store)
-    from infra.config import config as cfg_obj
+    from llm_chat_skill.infra.config import config as cfg_obj
     monkeypatch.setattr(cfg_obj, "self_evolution_enabled", True)
     try:
         response = client.post("/api/patches/patch_demo/approve")
@@ -213,9 +213,9 @@ def test_approve_patch_persists_skill_method(client, tmp_path, monkeypatch):
 
 def test_approve_patch_twice_returns_conflict(client, tmp_path, monkeypatch):
     """同一个补丁批准两次：第二次必须 409，不能再产一个技能版本。"""
-    import core.memory.memory as memory_mod
-    import skills.manager as mgr
-    from core.memory.memory import MemoryStore, SkillPatch
+    import llm_chat_skill.core.memory.memory as memory_mod
+    import llm_chat_skill.skills.manager as mgr
+    from llm_chat_skill.core.memory.memory import MemoryStore, SkillPatch
 
     original_store = mgr._store
     original_memory_store = memory_mod._memory_store
@@ -249,7 +249,7 @@ def test_approve_patch_twice_returns_conflict(client, tmp_path, monkeypatch):
     mgr.reset_skill_store()
     mgr._store = mgr.SkillStore(str(skills_dir))
     monkeypatch.setattr(memory_mod, "_memory_store", memory_store)
-    from infra.config import config as cfg_obj
+    from llm_chat_skill.infra.config import config as cfg_obj
     monkeypatch.setattr(cfg_obj, "self_evolution_enabled", True)
     try:
         first = client.post("/api/patches/patch_twice/approve")
@@ -264,9 +264,9 @@ def test_approve_patch_twice_returns_conflict(client, tmp_path, monkeypatch):
 
 
 def test_startup_fails_fast_on_invalid_config(monkeypatch):
-    from api.app import app
-    from infra.config import ConfigError
-    from infra.config import config as config_obj
+    from llm_chat_skill.api.app import app
+    from llm_chat_skill.infra.config import ConfigError
+    from llm_chat_skill.infra.config import config as config_obj
 
     def boom(self):
         raise ConfigError("boom")
@@ -290,14 +290,14 @@ def test_websocket_init_and_ping_via_client():
     import asyncio
     import time
     from unittest.mock import MagicMock
-    from api.websocket import dispatcher
-    from core.runtime.session import sessions
+    from llm_chat_skill.api.websocket import dispatcher
+    from llm_chat_skill.core.runtime.session import sessions
 
     conn_id = f"test-cid-{int(time.time()*1000)}"
 
     async def _drive():
         # 1) 替换 push_event 为本地 mock
-        from api import websocket as wsh
+        from llm_chat_skill.api import websocket as wsh
 
         captured: list = []
         original_push = wsh.push_event
@@ -346,10 +346,10 @@ def test_websocket_init_and_ping_via_client():
             ), captured
 
             # 5) chat: 把 agent 的 handle 替换为 stub
-            from core.runtime.agent import Agent
+            from llm_chat_skill.core.runtime.agent import Agent
             # 让 LLM 完全 stub,避免 chat 路径真正发请求
-            from infra.llm import LLMClient
-            from core.runtime.agent_base import get_llm_client as gab_g
+            from llm_chat_skill.infra.llm import LLMClient
+            from llm_chat_skill.core.runtime.agent_base import get_llm_client as gab_g
 
             class StubLLM(LLMClient):
                 def __init__(self):
@@ -366,12 +366,12 @@ def test_websocket_init_and_ping_via_client():
                     async for c in self._stream(messages):
                         yield c
 
-            import infra.llm as _l_mod
+            import llm_chat_skill.infra.llm as _l_mod
             _l_mod._llm_client = None
             llm_client_orig = _l_mod.get_llm_client
             _l_mod.get_llm_client = lambda: StubLLM()
             gab_g_orig = gab_g
-            import core.runtime.agent_base as cab
+            import llm_chat_skill.core.runtime.agent_base as cab
             cab.get_llm_client = lambda: StubLLM()
 
             original_handle = Agent.handle
@@ -421,7 +421,7 @@ async def test_push_event_times_out_instead_of_hanging(monkeypatch):
     fastapi-websocket-rpc 的 publish() 会等客户端回 ACK,
     而库默认**没有超时** —— 不兜底的话,客户端一挂,整轮事件投递就卡住。
     """
-    from api import websocket as wsh
+    from llm_chat_skill.api import websocket as wsh
 
     async def hanging_publish(*args, **kwargs):
         await asyncio.sleep(3600)  # 永远不返回
@@ -444,7 +444,7 @@ def test_overview_lessons_come_from_store_not_json_dir(client):
     临时目录下既没有 `failures/` 也没有 JSON，所以能从 `recent` 读到刚写入
     的诊断，只可能是走了库。
     """
-    from core.memory.memory import get_memory_store
+    from llm_chat_skill.core.memory.memory import get_memory_store
 
     store = get_memory_store()
     store.record_failure(
@@ -486,7 +486,7 @@ def test_session_messages_hides_pre_reset_history(client):
     先 `LIMIT` 再在 Python 里筛的话，reset 前消息一多，新消息会被挤出窗口，
     表现成"重置后新说的话也看不见了"。
     """
-    from core.memory.memorykit import get_memory
+    from llm_chat_skill.core.memory.memorykit import get_memory
 
     sid = "s-test-reset-visible"
     st = get_memory().short_term

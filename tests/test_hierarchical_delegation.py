@@ -6,8 +6,8 @@
 """
 import pytest
 
-from core.subagents.agentkit.brief import ReportPacket
-from core.subagents.agentkit.roles import (
+from llm_chat_skill.core.subagents.agentkit.brief import ReportPacket
+from llm_chat_skill.core.subagents.agentkit.roles import (
     KIND_HYBRID,
     KIND_PLANNER,
     KIND_WORKER,
@@ -17,9 +17,9 @@ from core.subagents.agentkit.roles import (
     ToolGrant,
     default_roles,
 )
-from core.subagents.agentkit.runtime import CollaborationSession
-from core.runtime.step_ledger import StepLedger
-from core.subagents import (
+from llm_chat_skill.core.subagents.agentkit.runtime import CollaborationSession
+from llm_chat_skill.core.runtime.step_ledger import StepLedger
+from llm_chat_skill.core.subagents import (
     SubAgentPool,
     SubAgentTask,
     TreeState,
@@ -111,32 +111,32 @@ def _task(depth=1):
 
 
 def test_worker_never_spawns(roles, monkeypatch):
-    monkeypatch.setattr("core.subagents._delegate_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.subagents._delegate_enabled", lambda: True)
     pool = SubAgentPool(max_depth=3)
     assert pool._spawn_allowed(_task(0), roles.get("implementer")) is False
 
 
 def test_coordinator_spawns_when_allowed(roles, monkeypatch):
-    monkeypatch.setattr("core.subagents._delegate_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.subagents._delegate_enabled", lambda: True)
     pool = SubAgentPool(max_depth=3)
     assert pool._spawn_allowed(_task(1), roles.get("coordinator")) is True
 
 
 def test_depth_cap_blocks_spawn(roles, monkeypatch):
-    monkeypatch.setattr("core.subagents._delegate_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.subagents._delegate_enabled", lambda: True)
     pool = SubAgentPool(max_depth=3)
     assert pool._spawn_allowed(_task(3), roles.get("coordinator")) is False
 
 
 def test_switch_off_disables_everyone(roles, monkeypatch):
     """一行回退：关掉开关就回到两层结构，不需要回滚代码。"""
-    monkeypatch.setattr("core.subagents._delegate_enabled", lambda: False)
+    monkeypatch.setattr("llm_chat_skill.core.subagents._delegate_enabled", lambda: False)
     pool = SubAgentPool(max_depth=3)
     assert pool._spawn_allowed(_task(0), roles.get("coordinator")) is False
 
 
 def test_full_tree_blocks_spawn(roles, monkeypatch):
-    monkeypatch.setattr("core.subagents._delegate_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.subagents._delegate_enabled", lambda: True)
     pool = SubAgentPool(max_depth=3)
     state = TreeState(max_nodes=2)
     state.register("a")
@@ -145,7 +145,7 @@ def test_full_tree_blocks_spawn(roles, monkeypatch):
     try:
         assert pool._spawn_allowed(_task(1), roles.get("coordinator")) is False
     finally:
-        from core.subagents import _tree_state
+        from llm_chat_skill.core.subagents import _tree_state
         _tree_state.reset(token)
 
 
@@ -159,7 +159,7 @@ def test_depth_contextvar_roundtrip():
     try:
         assert current_depth() == 2
     finally:
-        from core.subagents import _current_depth
+        from llm_chat_skill.core.subagents import _current_depth
         _current_depth.reset(token)
     assert current_depth() == 0
 
@@ -329,7 +329,7 @@ async def test_run_many_propagates_depth(monkeypatch):
     这条是分层能不能成立的地基：旧代码在工具层写死 `depth=1`，
     第三层调工具时算出来还是 1，"到顶"判断整体失效。
     """
-    from core import subagents as mod
+    from llm_chat_skill.core import subagents as mod
 
     pool = SubAgentPool(max_depth=3)
     seen = []
@@ -339,7 +339,7 @@ async def test_run_many_propagates_depth(monkeypatch):
 
     monkeypatch.setattr(pool, "_execute", fake_execute)
 
-    from core.subagents import _current_depth
+    from llm_chat_skill.core.subagents import _current_depth
     token = push_depth(1)          # 假装自己在第 1 层（协调者）
     try:
         await pool.run_many([{"goal": "a"}, {"goal": "b"}], depth=current_depth() + 1)
@@ -365,7 +365,7 @@ async def test_run_many_refuses_when_tree_full(monkeypatch):
     try:
         report = await pool.run_many([{"goal": "a"}, {"goal": "b"}], depth=1)
     finally:
-        from core.subagents import _tree_state
+        from llm_chat_skill.core.subagents import _tree_state
         _tree_state.reset(token)
 
     assert len(calls) == 1                      # 只跑了一个
@@ -380,7 +380,7 @@ async def test_run_many_charges_budget_tree(monkeypatch):
     没有这条，递归委派后"总消耗"就是一笔糊涂账 —— 每个节点各记各的，
     10 个节点各烧 120 步而 turn 级完全不知情。
     """
-    from core.runtime.budget_tree import current_budget_node, make_root, push_budget_node, reset_budget_node
+    from llm_chat_skill.core.runtime.budget_tree import current_budget_node, make_root, push_budget_node, reset_budget_node
 
     pool = SubAgentPool(max_depth=3)
 
@@ -407,7 +407,7 @@ async def test_run_many_charges_budget_tree(monkeypatch):
 # ============================================================
 
 def test_children_of_maps_status_and_trims_goal():
-    from tools.subagent_tool import _children_of
+    from llm_chat_skill.tools.subagent_tool import _children_of
 
     class FakeReport:
         tasks = [

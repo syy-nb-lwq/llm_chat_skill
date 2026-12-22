@@ -124,7 +124,7 @@ def test_near_duplicate_method_is_stored_once():
     两条几乎一样,既浪费注入预算(画像 ≤400 字符),
     又会让同一件事在系统提示词里出现两遍。
     """
-    from core.memory.memory_writer import extract_candidates
+    from llm_chat_skill.core.memory.memory_writer import extract_candidates
 
     cands = extract_candidates("正确做法是先备份数据库再执行迁移")
     methods = [c for c in cands if c.type == "method"]
@@ -138,7 +138,7 @@ def test_users_own_arrangement_is_not_a_preference():
     记成 preference 的话,系统提示词里会长期挂着一条
     "用户偏好:以后我们开会要提前十分钟",助手可能真的照着调整 —— 典型的长期污染。
     """
-    from core.memory.memory_writer import extract_candidates
+    from llm_chat_skill.core.memory.memory_writer import extract_candidates
 
     assert extract_candidates("以后我们开会要提前十分钟") == []
     assert extract_candidates("以后我每天早起半小时") == []
@@ -146,7 +146,7 @@ def test_users_own_arrangement_is_not_a_preference():
 
 def test_transient_reaction_is_not_a_durable_preference():
     """「我喜欢这个方案」是对当前这一轮的反应,不是长期偏好。"""
-    from core.memory.memory_writer import extract_candidates
+    from llm_chat_skill.core.memory.memory_writer import extract_candidates
 
     assert extract_candidates("我喜欢这个方案") == []
     # 但真正的长期偏好要留下
@@ -166,7 +166,7 @@ def test_transient_reaction_is_not_a_durable_preference():
 )
 def test_real_output_preferences_are_not_lost(text):
     """给"以后…"加守卫是为了挡用户的个人安排,不能把真正的产出约定也挡掉。"""
-    from core.memory.memory_writer import extract_candidates
+    from llm_chat_skill.core.memory.memory_writer import extract_candidates
 
     cands = extract_candidates(text)
     assert any(c.type == "preference" for c in cands), f"漏掉了真实偏好: {text}"

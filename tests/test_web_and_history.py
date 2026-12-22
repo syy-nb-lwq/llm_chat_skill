@@ -23,8 +23,8 @@ def test_resolve_array_index():
 
     没有下标语法时,planner 只能写文字占位,执行期直接失败。
     """
-    from agents.learning import resolve_params
-    from tools.base import ToolResult
+    from llm_chat_skill.agents.learning import resolve_params
+    from llm_chat_skill.tools.base import ToolResult
 
     results = {
         "t1": ToolResult(
@@ -40,8 +40,8 @@ def test_resolve_array_index():
 
 
 def test_resolve_array_index_second():
-    from agents.learning import resolve_params
-    from tools.base import ToolResult
+    from llm_chat_skill.agents.learning import resolve_params
+    from llm_chat_skill.tools.base import ToolResult
 
     results = {"t1": ToolResult(success=True, data={"results": [{"url": "u0"}, {"url": "u1"}]})}
     assert resolve_params({"u": "${t1.data.results[1].url}"}, results)["u"] == "u1"
@@ -49,8 +49,8 @@ def test_resolve_array_index_second():
 
 def test_resolve_out_of_range_is_empty():
     """越界要解析成空串,不能抛 —— 上游少一条不该让整轮崩掉。"""
-    from agents.learning import resolve_params
-    from tools.base import ToolResult
+    from llm_chat_skill.agents.learning import resolve_params
+    from llm_chat_skill.tools.base import ToolResult
 
     results = {"t1": ToolResult(success=True, data={"results": [{"url": "u0"}]})}
     assert resolve_params({"u": "${t1.data.results[9].url}"}, results)["u"] == ""
@@ -58,15 +58,15 @@ def test_resolve_out_of_range_is_empty():
 
 def test_resolve_plain_field_still_works():
     """回归:不带下标的引用不能坏。"""
-    from agents.learning import resolve_params
-    from tools.base import ToolResult
+    from llm_chat_skill.agents.learning import resolve_params
+    from llm_chat_skill.tools.base import ToolResult
 
     results = {"t1": ToolResult(success=True, data={"text": "hello"})}
     assert resolve_params({"q": "${t1.data.text}"}, results)["q"] == "hello"
 
 
 def test_resolve_failed_upstream_gives_empty():
-    from agents.learning import resolve_params
+    from llm_chat_skill.agents.learning import resolve_params
 
     results = {"t1": type("R", (), {"success": False, "data": None, "error": "boom"})()}
     assert resolve_params({"q": "${t1.data.text}"}, results)["q"] == ""
@@ -74,7 +74,7 @@ def test_resolve_failed_upstream_gives_empty():
 
 def test_planner_prompt_teaches_placeholder_syntax():
     """planner 提示词必须教占位符语法 —— 否则它会写文字占位符。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     prompt = ManagerAgent().system_prompt()
     assert "depends_on" in prompt
@@ -91,7 +91,7 @@ def test_planner_prompt_teaches_placeholder_syntax():
 @pytest.mark.asyncio
 async def test_web_fetch_rejects_placeholder_with_guidance():
     """占位符写错时要**告诉它怎么改**,不能只说"不合法"。"""
-    from tools.web_fetch import WebFetchTool
+    from llm_chat_skill.tools.web_fetch import WebFetchTool
 
     result = await WebFetchTool().execute(url="从搜索结果中选择最相关的一个网页链接")
     assert not result.success
@@ -103,7 +103,7 @@ async def test_web_fetch_rejects_placeholder_with_guidance():
 
 @pytest.mark.asyncio
 async def test_web_fetch_rejects_empty_with_guidance():
-    from tools.web_fetch import WebFetchTool
+    from llm_chat_skill.tools.web_fetch import WebFetchTool
 
     result = await WebFetchTool().execute(url="")
     assert not result.success
@@ -116,7 +116,7 @@ async def test_web_fetch_rejects_empty_with_guidance():
 
 def test_search_backends_include_fallbacks():
     """后端必须是多来源 —— 公共实例会挂,单点就是死。"""
-    from tools.search import SearchTool
+    from llm_chat_skill.tools.search import SearchTool
 
     tool = SearchTool()
     names = [b.get("name") for b in tool.backends]
@@ -129,8 +129,8 @@ def test_deepseek_backend_only_when_base_url_is_deepseek(monkeypatch):
 
     否则拿 OpenAI 的 key 去调 api.deepseek.com 纯属浪费往返。
     """
-    from infra.config import config
-    from tools.search import deepseek_search_config
+    from llm_chat_skill.infra.config import config
+    from llm_chat_skill.tools.search import deepseek_search_config
 
     monkeypatch.setattr(config, "openai_base_url", "https://api.deepseek.com/v1")
     monkeypatch.setattr(config, "openai_api_key", "sk-test")
@@ -143,8 +143,8 @@ def test_deepseek_backend_only_when_base_url_is_deepseek(monkeypatch):
 
 
 def test_deepseek_backend_needs_key(monkeypatch):
-    from infra.config import config
-    from tools.search import deepseek_search_config
+    from llm_chat_skill.infra.config import config
+    from llm_chat_skill.tools.search import deepseek_search_config
 
     monkeypatch.setattr(config, "openai_base_url", "https://api.deepseek.com/v1")
     monkeypatch.setattr(config, "openai_api_key", "")
@@ -153,8 +153,8 @@ def test_deepseek_backend_needs_key(monkeypatch):
 
 def test_search_backend_list_puts_deepseek_first(monkeypatch):
     """DeepSeek 搜索质量更好,要排在最前面。"""
-    from infra.config import config
-    from tools.search import SearchTool
+    from llm_chat_skill.infra.config import config
+    from llm_chat_skill.tools.search import SearchTool
 
     monkeypatch.setattr(config, "openai_base_url", "https://api.deepseek.com/v1")
     monkeypatch.setattr(config, "openai_api_key", "sk-test")
@@ -165,7 +165,7 @@ def test_search_backend_list_puts_deepseek_first(monkeypatch):
 @pytest.mark.asyncio
 async def test_search_returns_clear_error_when_all_fail(monkeypatch):
     """全挂时要给出每个后端的原因,而不是一句"失败了"。"""
-    from tools.search import SearchTool
+    from llm_chat_skill.tools.search import SearchTool
 
     tool = SearchTool(backends=[{"name": "dead", "kind": "html", "url": "http://127.0.0.1:9/x", "params": {}}])
     result = await tool.execute(query="test")
@@ -180,7 +180,7 @@ async def test_search_returns_clear_error_when_all_fail(monkeypatch):
 
 @pytest.fixture
 def client(tmp_path):
-    from api.app import app
+    from llm_chat_skill.api.app import app
     from fastapi.testclient import TestClient
 
     with TestClient(app) as c:
@@ -202,7 +202,7 @@ def test_session_messages_empty_for_new_session(client):
 
 def test_session_messages_returns_saved_history(client):
     """存进去的消息要能取回来。"""
-    from core.memory.session_memory import get_session_memory_store
+    from llm_chat_skill.core.memory.session_memory import get_session_memory_store
 
     store = get_session_memory_store()
     sid = "s-history-1"
@@ -219,7 +219,7 @@ def test_session_messages_returns_saved_history(client):
 
 def test_session_messages_scoped_to_given_session(client):
     """按 session_id 取消息 —— 别的会话的内容不该混进来。"""
-    from core.memory.session_memory import get_session_memory_store
+    from llm_chat_skill.core.memory.session_memory import get_session_memory_store
 
     store = get_session_memory_store()
     store.append_message("s-history-2", "user", "别的会话内容", turn_id="t1")

@@ -12,7 +12,7 @@
 
 import pytest
 
-from core.subagents.agentkit.messaging import (
+from llm_chat_skill.core.subagents.agentkit.messaging import (
     MessageBus,
     MessageKind,
     MessageRejected,
@@ -22,7 +22,7 @@ from core.subagents.agentkit.messaging import (
 @pytest.fixture
 def bus(tmp_path, monkeypatch):
     """总线 + 审计写到临时目录（别污染真实 memory/audit）。"""
-    import core.policy.audit as audit_mod
+    import llm_chat_skill.core.policy.audit as audit_mod
 
     lines = []
     monkeypatch.setattr(

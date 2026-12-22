@@ -2,7 +2,7 @@
 import logging
 import pytest
 
-from infra import logger as logger_mod
+from llm_chat_skill.infra import logger as logger_mod
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def test_logger_keeps_existing_handlers_when_recreated(monkeypatch):
 
 def test_logger_respects_log_level_from_config(monkeypatch):
     """config.log_level 控制 logger 级别"""
-    from infra.config import Config
+    from llm_chat_skill.infra.config import Config
     fake_cfg = Config(llm_api_key="x", log_level="WARNING")
     # 替换 logger 模块里绑定的 config 引用
     monkeypatch.setattr(logger_mod, "config", fake_cfg)

@@ -10,9 +10,9 @@
 """
 import pytest
 
-from agents.manager import ManagerAgent
-from agents.manager_shared import _current_planning_input
-from agents.prompts import build_plan_tail
+from llm_chat_skill.agents.manager import ManagerAgent
+from llm_chat_skill.agents.manager_shared import _current_planning_input
+from llm_chat_skill.agents.prompts import build_plan_tail
 
 
 class _Skill:
@@ -39,7 +39,7 @@ class _Store:
 def _mgr(monkeypatch, skills):
     mgr = ManagerAgent.__new__(ManagerAgent)
     mgr.skill_store = _Store(skills)
-    from infra.logger import get_logger
+    from llm_chat_skill.infra.logger import get_logger
 
     mgr.logger = get_logger()
     return mgr
@@ -89,10 +89,10 @@ def test_tail_carries_workspace(monkeypatch):
     """工作区清单从 system 移到了尾部 —— 信息不能丢。"""
     mgr = _mgr(monkeypatch, [])
     monkeypatch.setattr(
-        "agents.manager_planning.workspace_block", lambda: "## 你能访问的文件\n- a.md"
+        "llm_chat_skill.agents.manager_planning.workspace_block", lambda: "## 你能访问的文件\n- a.md"
     )
     monkeypatch.setattr(
-        "agents.manager_planning.health_block", lambda: "（工具健康度略）"
+        "llm_chat_skill.agents.manager_planning.health_block", lambda: "（工具健康度略）"
     )
     tail = mgr._plan_tail()
     assert "你能访问的文件" in tail
@@ -117,7 +117,7 @@ def test_system_prompt_survives_workspace_failure(monkeypatch):
     def boom():
         raise AssertionError("system prompt 不该去扫工作区")
 
-    monkeypatch.setattr("agents.manager_planning.workspace_block", boom)
+    monkeypatch.setattr("llm_chat_skill.agents.manager_planning.workspace_block", boom)
     mgr = _mgr(monkeypatch, [])
     assert len(mgr.system_prompt()) > 0
 

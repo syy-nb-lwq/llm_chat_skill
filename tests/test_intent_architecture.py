@@ -22,7 +22,7 @@
 """
 import pytest
 
-from core.intents.intent_detector import IntentCategory, IntentDetector
+from llm_chat_skill.core.intents.intent_detector import IntentCategory, IntentDetector
 
 
 # ============================================================
@@ -87,7 +87,7 @@ def test_no_intent_rule_api_on_detector():
     这些名字以前存在:L0 和 ManagerAgent 各拿一份去判意图,
     两处判定必然漂移。删掉它们是为了让"想加规则"变得费劲。
     """
-    import core.intents.intent_detector as mod
+    import llm_chat_skill.core.intents.intent_detector as mod
 
     for gone in (
         "is_teach_intent",
@@ -105,7 +105,7 @@ def test_no_intent_rule_api_on_detector():
 
 def test_manager_has_single_intent_judge():
     """ManagerAgent 不再有规则式的意图判断方法。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     for gone in ("should_learn_skill", "should_answer_directly"):
         assert not hasattr(ManagerAgent, gone), (
@@ -119,7 +119,7 @@ async def test_manager_routes_by_l1_label_not_rules(stub_intent):
 
     这证明意图真的由 L1 决定,而不是被任何规则抢先。
     """
-    from agents.manager import IntentType, ManagerAgent
+    from llm_chat_skill.agents.manager import IntentType, ManagerAgent
 
     manager = ManagerAgent()
 

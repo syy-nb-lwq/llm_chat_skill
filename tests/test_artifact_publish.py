@@ -20,7 +20,7 @@ import asyncio
 
 import pytest
 
-import tools.artifact_publish as ap
+import llm_chat_skill.tools.artifact_publish as ap
 
 
 @pytest.fixture
@@ -30,7 +30,7 @@ def env(tmp_path, monkeypatch):
     ws.mkdir()
     proj = tmp_path / "proj"
     proj.mkdir()
-    monkeypatch.setattr("tools.script_writer.workspace_dir", lambda: ws)
+    monkeypatch.setattr("llm_chat_skill.tools.script_writer.workspace_dir", lambda: ws)
     monkeypatch.setattr(ap, "_authorized_roots", lambda: [ws, proj])
     return ws, proj
 
@@ -121,6 +121,6 @@ def test_app_root_is_not_an_authorized_root():
 
 
 def test_tool_is_registered():
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     assert "publish_artifact" in get_tool_hub().names()

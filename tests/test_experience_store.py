@@ -19,7 +19,7 @@ import sqlite3
 
 import pytest
 
-from core.memory.memory import MemoryStore, SkillPatch
+from llm_chat_skill.core.memory.memory import MemoryStore, SkillPatch
 
 
 @pytest.fixture
@@ -204,7 +204,7 @@ def test_import_tolerates_broken_files(store):
 
 def test_same_database_allows_join_with_profile(store):
     """当初决定迁移的动机 —— 两条记忆能在 SQL 里关联，不是靠 Python 拼。"""
-    from core.memory.memory_db import MemoryDB
+    from llm_chat_skill.core.memory.memory_db import MemoryDB
 
     db = MemoryDB(db_path=store.db_path)
     db.add("method", "导出 Excel 时先确认表头", metadata={"topic": "excel"})

@@ -1,7 +1,7 @@
 """Session manager cleanup tests."""
 import pytest
 
-from core.runtime.session import Session, SessionManager
+from llm_chat_skill.core.runtime.session import Session, SessionManager
 
 
 @pytest.mark.asyncio
@@ -27,7 +27,7 @@ async def test_close_then_drain_does_not_hang():
     """close() 之后 drain() 必须能返回（改前未开始的 job 永远不会 task_done）。"""
     import asyncio
 
-    from core.runtime.session import Session
+    from llm_chat_skill.core.runtime.session import Session
 
     session = Session(client_id="cid", agent=None)  # type: ignore[arg-type]
 
@@ -47,7 +47,7 @@ async def test_gc_reclaims_identity_without_session():
     """只 init 从不说话的身份也要被回收（改前 gc 只遍历 _sessions）。"""
     import asyncio
 
-    from core.runtime.session import SessionManager
+    from llm_chat_skill.core.runtime.session import SessionManager
 
     mgr = SessionManager(ttl_s=0)
     identity = await mgr.issue_identity("conn-1", resume_session_id="s-1")

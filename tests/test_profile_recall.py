@@ -18,9 +18,9 @@ import types
 
 import pytest
 
-from core.memory.memory_db import PROFILE_MEMORY_TYPES, MemoryDB
-from core.memory.profile_llm import clean_recall_keys
-from core.memory.semantic_memory import (
+from llm_chat_skill.core.memory.memory_db import PROFILE_MEMORY_TYPES, MemoryDB
+from llm_chat_skill.core.memory.profile_llm import clean_recall_keys
+from llm_chat_skill.core.memory.semantic_memory import (
     PROFILE_STANDING_TYPES,
     SemanticMemoryStore,
 )
@@ -107,7 +107,7 @@ def test_clean_recall_keys_handles_non_list():
 @pytest.mark.asyncio
 async def test_writer_persists_recall_keys(db, store):
     """写入侧必须把别名落进 metadata，否则检索侧永远拿不到。"""
-    import core.memory.memory_writer as mw
+    import llm_chat_skill.core.memory.memory_writer as mw
 
     writer = mw.MemoryWriter(semantic_memory=store)
     cand = mw.MemoryCandidate(
@@ -235,7 +235,7 @@ class _FakeManager:
 
 @pytest.mark.asyncio
 async def test_enrich_adds_nothing_when_no_profile_hit():
-    from agents.manager_memory import ManagerMemoryMixin
+    from llm_chat_skill.agents.manager_memory import ManagerMemoryMixin
 
     m = _FakeManager(profile_hints=[])
     m._enrich_with_hints = types.MethodType(
@@ -247,7 +247,7 @@ async def test_enrich_adds_nothing_when_no_profile_hit():
 
 @pytest.mark.asyncio
 async def test_enrich_appends_profile_hint_when_hit():
-    from agents.manager_memory import ManagerMemoryMixin
+    from llm_chat_skill.agents.manager_memory import ManagerMemoryMixin
 
     m = _FakeManager(profile_hints=["[fact] 用户是做横屏短剧的"])
     m._enrich_with_hints = types.MethodType(

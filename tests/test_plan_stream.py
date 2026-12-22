@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from core.runtime.agent_base import BaseAgent
+from llm_chat_skill.core.runtime.agent_base import BaseAgent
 
 
 class _FakeBase(BaseAgent):
@@ -50,7 +50,7 @@ class _FakeLLM:
 def _agent(chunks):
     agent = _FakeBase(chunks)
     agent.llm = _FakeLLM(agent)
-    from infra.logger import get_logger
+    from llm_chat_skill.infra.logger import get_logger
 
     agent.logger = get_logger()
     return agent
@@ -106,10 +106,10 @@ async def test_on_task_fires_per_completed_task():
 
 async def test_manager_falls_back_to_non_stream(monkeypatch):
     """流式解析失败 → 退回普通调用，规划不能因此不可用。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     mgr = ManagerAgent.__new__(ManagerAgent)
-    from infra.logger import get_logger
+    from llm_chat_skill.infra.logger import get_logger
 
     mgr.logger = get_logger()
 
@@ -121,7 +121,7 @@ async def test_manager_falls_back_to_non_stream(monkeypatch):
 
     monkeypatch.setattr(mgr, "think_json_stream", boom)
     monkeypatch.setattr(mgr, "think_json", plain)
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "planner_stream_enabled", True)
 
@@ -129,10 +129,10 @@ async def test_manager_falls_back_to_non_stream(monkeypatch):
 
 
 async def test_manager_uses_stream_when_enabled(monkeypatch):
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     mgr = ManagerAgent.__new__(ManagerAgent)
-    from infra.logger import get_logger
+    from llm_chat_skill.infra.logger import get_logger
 
     mgr.logger = get_logger()
     called = {}
@@ -142,7 +142,7 @@ async def test_manager_uses_stream_when_enabled(monkeypatch):
         return {"tool_tasks": [{"type": "t", "params": {}}]}
 
     monkeypatch.setattr(mgr, "think_json_stream", stream)
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "planner_stream_enabled", True)
 

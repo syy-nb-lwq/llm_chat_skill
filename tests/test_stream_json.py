@@ -7,7 +7,7 @@
 """
 import json
 
-from core.runtime.stream_json import JsonStreamParser
+from llm_chat_skill.core.runtime.stream_json import JsonStreamParser
 
 
 def _feed_all(parser, text, size=7):

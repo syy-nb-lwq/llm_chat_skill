@@ -85,9 +85,9 @@ def provider_at(mock_llm, monkeypatch):
     2. `LLMClient` 单例会缓存它拿到的 provider 实例 → 必须一并 reset
        (只 reset manager 不够,LLMClient 还攥着旧实例,base_url 还是老的)
     """
-    from infra import llm as llm_mod
-    from infra.providers.manager import get_provider_manager, reset_provider_manager
-    from infra.providers.openai import OpenAIProvider
+    from llm_chat_skill.infra import llm as llm_mod
+    from llm_chat_skill.infra.providers.manager import get_provider_manager, reset_provider_manager
+    from llm_chat_skill.infra.providers.openai import OpenAIProvider
 
     reset_provider_manager()
     llm_mod.reset_llm_client()
@@ -119,14 +119,14 @@ def test_global_llm_getters_are_not_polluted():
     症状极其隐蔽 —— 测试全绿,但"真 LLM 通道"从来没被执行过,
     改坏了解析逻辑也发现不了。
     """
-    import core.runtime.agent_base as cab
-    import infra.llm as llm_mod
+    import llm_chat_skill.core.runtime.agent_base as cab
+    import llm_chat_skill.infra.llm as llm_mod
 
     for module, name in ((llm_mod, "get_llm_client"), (cab, "get_llm_client")):
         func = getattr(module, name)
         assert func is not None
         # 原生函数的 __module__ 是定义它的模块;被换成 lambda/替身就会变
-        assert func.__module__ == "infra.llm", (
+        assert func.__module__ == "llm_chat_skill.infra.llm", (
             f"{module.__name__}.{name} 被换成了 {func!r} —— "
             f"某个测试永久改写了全局(没在 finally 里还原)"
         )
@@ -139,7 +139,7 @@ def test_global_llm_getters_are_not_polluted():
 @pytest.mark.asyncio
 async def test_l1_classifier_full_http_path(provider_at, mock_llm):
     """L1 分类器走完整条网络链路。"""
-    from core.intents.llm_judge import L1Classifier
+    from llm_chat_skill.core.intents.llm_judge import L1Classifier
 
     decision = await L1Classifier().classify("你好")
 
@@ -160,15 +160,15 @@ async def test_l1_classifier_full_http_path(provider_at, mock_llm):
 @pytest.mark.asyncio
 async def test_l1_classifier_degrades_on_bad_output(provider_at):
     """模型返回垃圾 → 降级(None),不抛异常、不拖垮链路。"""
-    from core.intents.llm_judge import L1Classifier
+    from llm_chat_skill.core.intents.llm_judge import L1Classifier
 
     def garbage(messages, payload):
         return "这不是 JSON,是一句闲聊"
 
     with MockOpenAI(garbage) as mock:
-        from infra.providers import registry  # noqa: F401
-        from infra.providers.manager import get_provider_manager, reset_provider_manager
-        from infra.providers.openai import OpenAIProvider
+        from llm_chat_skill.infra.providers import registry  # noqa: F401
+        from llm_chat_skill.infra.providers.manager import get_provider_manager, reset_provider_manager
+        from llm_chat_skill.infra.providers.openai import OpenAIProvider
 
         reset_provider_manager()
         get_provider_manager().register(
@@ -193,7 +193,7 @@ async def test_l1_classifier_degrades_on_bad_output(provider_at):
 @pytest.mark.asyncio
 async def test_l1_eval_channel_computes_metrics(provider_at):
     """评估集上的准确率/易混对指标能被真正算出来。"""
-    from core.intents.llm_judge import L1Classifier
+    from llm_chat_skill.core.intents.llm_judge import L1Classifier
 
     classifier = L1Classifier()
     correct = 0

@@ -2,11 +2,11 @@
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 
-from infra.providers.base import BaseProvider, ChatDelta
-from infra.providers.manager import get_provider_manager, reset_provider_manager
-from infra.providers.openai import OpenAIProvider
-from infra.providers.anthropic import AnthropicProvider
-from infra.providers.local import LocalProvider
+from llm_chat_skill.infra.providers.base import BaseProvider, ChatDelta
+from llm_chat_skill.infra.providers.manager import get_provider_manager, reset_provider_manager
+from llm_chat_skill.infra.providers.openai import OpenAIProvider
+from llm_chat_skill.infra.providers.anthropic import AnthropicProvider
+from llm_chat_skill.infra.providers.local import LocalProvider
 
 
 class MockProvider(BaseProvider):
@@ -113,7 +113,7 @@ class TestOpenAIProvider:
     @pytest.mark.asyncio
     async def test_chat(self):
         """测试聊天"""
-        with patch("infra.providers.openai.AsyncOpenAI") as mock_client:
+        with patch("llm_chat_skill.infra.providers.openai.AsyncOpenAI") as mock_client:
             mock_instance = MagicMock()
             mock_client.return_value = mock_instance
             
@@ -132,7 +132,7 @@ class TestOpenAIProvider:
     @pytest.mark.asyncio
     async def test_chat_stream(self):
         """测试流式聊天"""
-        with patch("infra.providers.openai.AsyncOpenAI") as mock_client:
+        with patch("llm_chat_skill.infra.providers.openai.AsyncOpenAI") as mock_client:
             mock_instance = MagicMock()
             mock_client.return_value = mock_instance
             
@@ -181,7 +181,7 @@ class TestLocalProvider:
     @pytest.mark.asyncio
     async def test_chat(self):
         """测试聊天"""
-        with patch("infra.providers.local.httpx") as mock_httpx:
+        with patch("llm_chat_skill.infra.providers.local.httpx") as mock_httpx:
             mock_instance = MagicMock()
             mock_instance.__aenter__ = AsyncMock(return_value=mock_instance)
             mock_instance.__aexit__ = AsyncMock(return_value=None)
@@ -237,7 +237,7 @@ class TestProviderIntegration:
     @pytest.mark.asyncio
     async def test_provider_manager_with_real_provider(self):
         """测试 ProviderManager 与 OpenAIProvider 配合"""
-        with patch("infra.providers.openai.AsyncOpenAI") as mock_client:
+        with patch("llm_chat_skill.infra.providers.openai.AsyncOpenAI") as mock_client:
             mock_instance = MagicMock()
             mock_client.return_value = mock_instance
             

@@ -8,14 +8,14 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_repo_root_has_markers():
-    from infra.paths import REPO_ROOT
+    from llm_chat_skill.infra.paths import REPO_ROOT
 
     assert (REPO_ROOT / "pyproject.toml").exists()
     assert REPO_ROOT == ROOT
 
 
 def test_memory_dir_points_at_repo_memory():
-    from infra.paths import MEMORY_DIR, REPO_ROOT
+    from llm_chat_skill.infra.paths import MEMORY_DIR, REPO_ROOT
 
     assert MEMORY_DIR == REPO_ROOT / "memory"
 
@@ -25,10 +25,10 @@ def test_no_raw_data_path_anchors():
     pattern = re.compile(r'parent\.parent\s*/\s*["\'](memory|soul|\.env)')
     # 也拦截 `parents[N] / "memory"` 写法
     pattern_idx = re.compile(r'parents\[\d+\]\s*/\s*["\'](memory|soul|\.env)')
-    allowed = {ROOT / "infra" / "paths.py"}
+    allowed = {ROOT / "src" / "llm_chat_skill" / "infra" / "paths.py"}
     hits = []
     for sub in ("api", "core", "agents", "tools", "skills", "infra"):
-        for path in (ROOT / sub).rglob("*.py"):
+        for path in (ROOT / "src" / "llm_chat_skill" / sub).rglob("*.py"):
             if path in allowed or "__pycache__" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8")

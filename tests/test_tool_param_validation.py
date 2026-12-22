@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from tools.validation import validate_params
+from llm_chat_skill.tools.base import Tool, ToolParam, ToolResult, ToolSchema
+from llm_chat_skill.tools.validation import validate_params
 
 
 def _schema(*params: ToolParam) -> ToolSchema:
@@ -150,7 +150,7 @@ class _SilentKwargsTool(Tool):
 
 @pytest.mark.asyncio
 async def test_hub_rejects_typo_instead_of_silent_success():
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.hub import ToolHub
 
     hub = ToolHub()
     hub.register_python_tool(_SilentKwargsTool())
@@ -164,7 +164,7 @@ async def test_hub_rejects_typo_instead_of_silent_success():
 
 @pytest.mark.asyncio
 async def test_hub_passes_coerced_params_through():
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.hub import ToolHub
 
     captured = {}
 
@@ -194,7 +194,7 @@ async def test_hub_passes_coerced_params_through():
 @pytest.mark.asyncio
 async def test_hub_still_emits_events_when_params_invalid():
     """参数错误也要走 tool_call/tool_result —— 否则前端看不到这次失败。"""
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.hub import ToolHub
 
     hub = ToolHub()
     hub.register_python_tool(_SilentKwargsTool())

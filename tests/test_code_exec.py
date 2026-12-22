@@ -15,10 +15,10 @@ import time
 
 import pytest
 
-from tools.python_exec import (
+from llm_chat_skill.tools.python_exec import (
     PythonExecTool, blocking_findings, check_code, static_check, try_repair_indentation,
 )
-from tools.script_writer import ListScriptsTool, WriteScriptTool, safe_name
+from llm_chat_skill.tools.script_writer import ListScriptsTool, WriteScriptTool, safe_name
 
 
 @pytest.fixture
@@ -34,8 +34,8 @@ def workspace(tmp_path, monkeypatch):
     只有需要工作区的测试才引用 fixture 不够 ——
     没引用的也会把产物写进真实目录。
     """
-    import tools.python_exec as pe
-    import tools.script_writer as sw
+    import llm_chat_skill.tools.python_exec as pe
+    import llm_chat_skill.tools.script_writer as sw
 
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
@@ -83,7 +83,7 @@ def test_static_check_reports_syntax_error():
 
 def test_findings_carry_severity_and_code():
     """拦截依据必须是 severity/code，而不是提示文案。"""
-    from tools.python_exec import Severity
+    from llm_chat_skill.tools.python_exec import Severity
 
     blocked = check_code("import subprocess")
     assert blocked
@@ -103,7 +103,7 @@ async def test_exec_blocks_on_severity_not_message_text(monkeypatch, exec_tool):
     旧实现用 `p.startswith(("禁止", "语法错误"))` 判断，改一句提示就能
     让拦截静默失效。
     """
-    import tools.python_exec as pe
+    import llm_chat_skill.tools.python_exec as pe
 
     def fake_check(code):
         return [pe.Finding(pe.Severity.BLOCK, "blocked_import", "这条提示语随便改过")]
@@ -366,8 +366,8 @@ def test_code_exec_tools_require_flag():
     声明了 `required_flag`,`PythonSource` 扫描器才会去查配置 ——
     否则"关掉开关"只是关掉了手动注册,扫描器照样会把工具加载进来。
     """
-    from tools.python_exec import PythonExecTool as P
-    from tools.script_writer import ListScriptsTool as L, WriteScriptTool as W
+    from llm_chat_skill.tools.python_exec import PythonExecTool as P
+    from llm_chat_skill.tools.script_writer import ListScriptsTool as L, WriteScriptTool as W
 
     assert P.required_flag == "code_exec_enabled"
     assert W.required_flag == "code_exec_enabled"
@@ -376,10 +376,10 @@ def test_code_exec_tools_require_flag():
 
 def test_flag_gating_respects_config(monkeypatch):
     """开关关掉时,扫描器不加载这些工具。"""
-    from tools.sources.python_source import _flag_allows
-    from tools.python_exec import PythonExecTool
+    from llm_chat_skill.tools.sources.python_source import _flag_allows
+    from llm_chat_skill.tools.python_exec import PythonExecTool
 
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "code_exec_enabled", False)
     assert _flag_allows(PythonExecTool()) is False
@@ -624,7 +624,7 @@ async def test_kill_process_group_kills_grandchildren(tmp_path):
     import asyncio
     import sys
 
-    from tools.python_exec import _kill_process_group
+    from llm_chat_skill.tools.python_exec import _kill_process_group
 
     beat = tmp_path / "beat.txt"
     child_code = (

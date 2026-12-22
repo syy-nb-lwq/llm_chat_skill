@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Dict, List
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
-from core.runtime.trace import get_trace_recorder  # noqa: E402
+from llm_chat_skill.core.runtime.trace import get_trace_recorder  # noqa: E402
 
 
 STAGES = ["plan", "tools", "generate", "first_token", "total"]

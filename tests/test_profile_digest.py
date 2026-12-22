@@ -11,8 +11,8 @@ import json
 
 import pytest
 
-from core.memory.digest_window import DigestWindow
-from core.memory.profile_digest import (
+from llm_chat_skill.core.memory.digest_window import DigestWindow
+from llm_chat_skill.core.memory.profile_digest import (
     build_transcript,
     strip_attachments,
     digest_with_llm,

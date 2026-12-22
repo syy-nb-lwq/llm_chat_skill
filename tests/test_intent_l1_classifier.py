@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from core.intents.intent_labels import (
+from llm_chat_skill.core.intents.intent_labels import (
     INTENT_RESULT_SCHEMA,
     LABEL_DEFINITIONS,
     IntentLabel,
@@ -20,7 +20,7 @@ from core.intents.intent_labels import (
     build_system_prompt,
     parse_label,
 )
-from core.intents.llm_judge import IntentDecision, L1Classifier
+from llm_chat_skill.core.intents.llm_judge import IntentDecision, L1Classifier
 
 
 # ===== 闭集自洽性 =====
@@ -111,9 +111,9 @@ def _patch_llm(monkeypatch, responses):
     fake = _FakeLLM(responses)
     # BaseAgent.__init__ 里 `from infra.llm import get_llm_client`,
     # 该名字绑定在 core.agent_base 模块里。要同时 patch 两边。
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
-    from infra import llm as _llm_mod
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: fake)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: fake)
+    from llm_chat_skill.infra import llm as _llm_mod
     _llm_mod._llm_client = None
     return fake
 
@@ -209,7 +209,7 @@ def test_guard_does_not_decide_any_intent():
     "看起来明显"不是判据:真机基线里规则正是靠"看起来明显"
     把 10 条判错的。
     """
-    from core.intents.intent_detector import IntentDetector
+    from llm_chat_skill.core.intents.intent_detector import IntentDetector
 
     d = IntentDetector()
     for text in ("你好", "列出所有技能", "以后做日报就按三段式来",
@@ -221,7 +221,7 @@ def test_guard_does_not_decide_any_intent():
 
 
 def test_guard_only_decides_empty_input():
-    from core.intents.intent_detector import IntentDetector
+    from llm_chat_skill.core.intents.intent_detector import IntentDetector
 
     r = IntentDetector().detect("   ")
     assert r.label is IntentLabel.CLARIFY
@@ -234,7 +234,7 @@ async def test_manager_chitchat_goes_through_l1(monkeypatch):
     fake = _patch_llm(monkeypatch, [json.dumps({
         "label": "chitchat", "confidence": 0.95, "reason": "问候",
     })])
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     plan = await m.plan("你好")
@@ -249,7 +249,7 @@ async def test_manager_l1_decides_chitchat(monkeypatch):
     fake = _patch_llm(monkeypatch, [json.dumps({
         "label": "chitchat", "confidence": 0.95, "reason": "只是打个招呼",
     })])
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     plan = await m.plan("帮我看下今天的情况呗")
@@ -272,7 +272,7 @@ async def test_manager_l1_low_confidence_escalates_to_l2(monkeypatch):
             "tool_tasks": [{"type": "weather_query", "params": {"city": "厦门"}}],
         }),
     ])
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     plan = await m.plan("帮我查一下厦门今天的天气怎么样")
@@ -290,7 +290,7 @@ async def test_manager_l1_clarify_goes_to_l3(monkeypatch):
             "label": "clarify", "confidence": 0.9, "reason": "信息不足",
         }),
     ])
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     plan = await m.plan("那个事你懂的")
@@ -311,7 +311,7 @@ async def test_manager_low_confidence_clarify_escalates_to_l2(monkeypatch):
             "tool_tasks": [],
         }),
     ])
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     plan = await m.plan("那个事你懂的")
@@ -334,7 +334,7 @@ async def test_manager_l2_prompt_carries_intent_hint(monkeypatch):
             "tool_tasks": [{"type": "weather_query", "params": {"city": "厦门"}}],
         }),
     ])
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     m = ManagerAgent()
     await m.plan("帮我查一下厦门今天的天气")
@@ -358,7 +358,7 @@ async def test_manager_l1_failure_degrades(monkeypatch):
             "tool_tasks": [{"type": "weather_query", "params": {"city": "厦门"}}],
         }),
     ])
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     plan = await m.plan("帮我查一下厦门今天的天气")
@@ -378,7 +378,7 @@ async def test_manager_l1_can_be_disabled(monkeypatch):
             "tool_tasks": [{"type": "weather_query", "params": {"city": "厦门"}}],
         }),
     ])
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     m = ManagerAgent()
     m._l1_enabled = False
@@ -393,7 +393,7 @@ async def test_manager_retry_without_context(monkeypatch):
     _patch_llm(monkeypatch, [json.dumps({
         "label": "retry", "confidence": 0.95, "reason": "要重做",
     })])
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     plan = await m.plan("重新来一次")

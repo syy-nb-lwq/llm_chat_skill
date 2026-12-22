@@ -10,3 +10,9 @@ description = "本地单用户中文助手 + 自演化技能系统"
 # 运行依赖以 requirements.txt 为唯一事实源（带上下界 + requirements.lock），
 # 此处不重复声明，避免两处漂移。Phase 4 完成后安装方式：pip install -e . --no-deps
 dependencies = []
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

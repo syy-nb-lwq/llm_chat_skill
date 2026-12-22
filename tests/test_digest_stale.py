@@ -5,7 +5,7 @@
 
 修法：距最后一轮超过空闲阈值，下次对话时先把攒的轮次归纳掉。
 """
-from core.memory.digest_window import DigestWindow
+from llm_chat_skill.core.memory.digest_window import DigestWindow
 
 
 def test_window_still_accumulates_when_fresh():

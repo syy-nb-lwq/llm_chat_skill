@@ -13,13 +13,13 @@ def client_with_profile(tmp_path, monkeypatch):
     重置单例只是放弃 Python 引用,数据在文件里照旧存在。
     不清的话上一个测试的画像会漏到下一个。
     """
-    from core.memory import memory_db as mdb
-    from core.memory import semantic_memory as sm
+    from llm_chat_skill.core.memory import memory_db as mdb
+    from llm_chat_skill.core.memory import semantic_memory as sm
 
     mdb.get_memory_db().clear_all()
     sm.reset_semantic_memory()
 
-    from api.app import app
+    from llm_chat_skill.api.app import app
     from fastapi.testclient import TestClient
 
     with TestClient(app) as c:
@@ -30,7 +30,7 @@ def client_with_profile(tmp_path, monkeypatch):
 
 
 def _add_profile(content, mtype="preference"):
-    from core.memory.semantic_memory import get_semantic_memory
+    from llm_chat_skill.core.memory.semantic_memory import get_semantic_memory
 
     store = get_semantic_memory()
     return store.memory_db.add(
@@ -105,7 +105,7 @@ def test_forget_one_entry(client_with_profile):
     _add_profile("喜欢用要点式回答")
     _add_profile("不要用 emoji", mtype="constraint")
 
-    from core.memory.semantic_memory import get_semantic_memory
+    from llm_chat_skill.core.memory.semantic_memory import get_semantic_memory
 
     target = get_semantic_memory().get_profile()[0].id
 
@@ -126,7 +126,7 @@ def test_forget_removes_from_injection(client_with_profile):
     """删掉的条目必须立刻不再出现在注入块里 —— 这才是"忘掉"。"""
     _add_profile("喜欢用要点式回答")
 
-    from core.memory.semantic_memory import get_semantic_memory
+    from llm_chat_skill.core.memory.semantic_memory import get_semantic_memory
 
     target = get_semantic_memory().get_profile()[0].id
     client_with_profile.delete(
@@ -152,7 +152,7 @@ def test_forget_all(client_with_profile):
     _add_profile("偏好一")
     _add_profile("偏好二", mtype="habit")
 
-    from core.memory.semantic_memory import get_semantic_memory
+    from llm_chat_skill.core.memory.semantic_memory import get_semantic_memory
 
     resp = client_with_profile.request("DELETE", "/api/memory/profile")
     assert resp.status_code == 200

@@ -14,8 +14,8 @@
 import pytest
 from unittest.mock import patch
 
-from core.runtime.correction import CorrectionDetector
-from core.memory.memory import MemoryStore
+from llm_chat_skill.core.runtime.correction import CorrectionDetector
+from llm_chat_skill.core.memory.memory import MemoryStore
 
 
 # ============================================================
@@ -108,9 +108,9 @@ def test_signal_to_dict(detector):
 @pytest.mark.asyncio
 async def test_corrected_turn_records_failure_not_success(mem_store):
     """工具全调通但用户说不对 → 必须记成失败,不能记成成功"""
-    from core.runtime.critic import ExecutionContext, ExecutionCritic, TaskExecutionSummary
+    from llm_chat_skill.core.runtime.critic import ExecutionContext, ExecutionCritic, TaskExecutionSummary
 
-    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
+    with patch("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         ctx = ExecutionContext(
             trace_id="corr_001",
@@ -141,9 +141,9 @@ async def test_corrected_turn_records_failure_not_success(mem_store):
 @pytest.mark.asyncio
 async def test_corrected_turn_does_not_record_success(mem_store):
     """被纠正的轮次不该在成功索引里留一条"""
-    from core.runtime.critic import ExecutionContext, ExecutionCritic, TaskExecutionSummary
+    from llm_chat_skill.core.runtime.critic import ExecutionContext, ExecutionCritic, TaskExecutionSummary
 
-    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
+    with patch("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         ctx = ExecutionContext(
             trace_id="corr_002",
@@ -233,9 +233,9 @@ class _FakeLLM:
 
 
 def _patch_llm(monkeypatch, fake):
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
-    from infra import llm as llm_mod
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: fake)
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: fake)
+    from llm_chat_skill.infra import llm as llm_mod
 
     llm_mod._llm_client = None
     return fake
@@ -244,13 +244,13 @@ def _patch_llm(monkeypatch, fake):
 @pytest.mark.asyncio
 async def test_agent_detects_correction_and_reevaluates(monkeypatch, tmp_path):
     """第 2 轮说"不对" → 第 1 轮被重评,成功记录被撤销"""
-    from agents.manager import IntentType, PlanResult
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType, PlanResult
+    from llm_chat_skill.core.runtime.agent import Agent
 
     store = MemoryStore(base_path=tmp_path / "mem")
     _patch_llm(monkeypatch, _FakeLLM())
     # critic 默认是关的(self_evolution_enabled=False),不打开就没有记录
-    monkeypatch.setattr("core.runtime.critic.get_self_evolution_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", lambda: True)
 
     agent = Agent(persist_session=False)
     agent.critic.memory = store
@@ -295,13 +295,13 @@ async def test_agent_detects_correction_and_reevaluates(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_agent_normal_followup_does_not_trigger_correction(monkeypatch, tmp_path):
     """普通追问不能被当成纠正"""
-    from agents.manager import IntentType, PlanResult
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType, PlanResult
+    from llm_chat_skill.core.runtime.agent import Agent
 
     store = MemoryStore(base_path=tmp_path / "mem")
     _patch_llm(monkeypatch, _FakeLLM())
     # critic 默认是关的(self_evolution_enabled=False),不打开就没有记录
-    monkeypatch.setattr("core.runtime.critic.get_self_evolution_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", lambda: True)
 
     agent = Agent(persist_session=False)
     agent.critic.memory = store
@@ -331,13 +331,13 @@ async def test_agent_normal_followup_does_not_trigger_correction(monkeypatch, tm
 @pytest.mark.asyncio
 async def test_agent_explicit_feedback_rejects_answer(monkeypatch, tmp_path):
     """前端 👎 → 同样触发重评"""
-    from agents.manager import IntentType, PlanResult
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType, PlanResult
+    from llm_chat_skill.core.runtime.agent import Agent
 
     store = MemoryStore(base_path=tmp_path / "mem")
     _patch_llm(monkeypatch, _FakeLLM())
     # critic 默认是关的(self_evolution_enabled=False),不打开就没有记录
-    monkeypatch.setattr("core.runtime.critic.get_self_evolution_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", lambda: True)
 
     agent = Agent(persist_session=False)
     agent.critic.memory = store
@@ -367,12 +367,12 @@ async def test_agent_explicit_feedback_rejects_answer(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_agent_explicit_feedback_unknown_execution(monkeypatch, tmp_path):
     """评价一个不存在的执行 → 不报错,返回 False"""
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     store = MemoryStore(base_path=tmp_path / "mem")
     _patch_llm(monkeypatch, _FakeLLM())
     # critic 默认是关的(self_evolution_enabled=False),不打开就没有记录
-    monkeypatch.setattr("core.runtime.critic.get_self_evolution_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", lambda: True)
     agent = Agent(persist_session=False)
     agent.critic.memory = store
     agent.memory = store
@@ -383,13 +383,13 @@ async def test_agent_explicit_feedback_unknown_execution(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_agent_explicit_feedback_accepted_is_noop(monkeypatch, tmp_path):
     """👍 只是确认,不产生失败记录"""
-    from agents.manager import IntentType, PlanResult
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType, PlanResult
+    from llm_chat_skill.core.runtime.agent import Agent
 
     store = MemoryStore(base_path=tmp_path / "mem")
     _patch_llm(monkeypatch, _FakeLLM())
     # critic 默认是关的(self_evolution_enabled=False),不打开就没有记录
-    monkeypatch.setattr("core.runtime.critic.get_self_evolution_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", lambda: True)
 
     agent = Agent(persist_session=False)
     agent.critic.memory = store
@@ -417,12 +417,12 @@ async def test_agent_explicit_feedback_accepted_is_noop(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 async def test_message_final_carries_execution_id(monkeypatch):
     """前端靠 message_final 里的 execution_id 关联反馈"""
-    from agents.manager import IntentType, PlanResult
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType, PlanResult
+    from llm_chat_skill.core.runtime.agent import Agent
 
     _patch_llm(monkeypatch, _FakeLLM())
     # critic 默认是关的(self_evolution_enabled=False),不打开就没有记录
-    monkeypatch.setattr("core.runtime.critic.get_self_evolution_enabled", lambda: True)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", lambda: True)
     agent = Agent(persist_session=False)
 
     async def _plan(*args, **kwargs):
@@ -458,8 +458,8 @@ async def test_feedback_topic_slices_conn_id_correctly():
     这不是假想:踩过一次(topic[8:] 切出 "/conn-id",令牌校验必然失败,
     前端表现为"点了👎没反应")。
     """
-    from core.runtime.session import sessions
-    from api.websocket import dispatcher
+    from llm_chat_skill.core.runtime.session import sessions
+    from llm_chat_skill.api.websocket import dispatcher
 
     conn_id = "conn-feedback-test"
     identity = await sessions.issue_identity(conn_id)
@@ -474,7 +474,7 @@ async def test_feedback_topic_slices_conn_id_correctly():
         async def fake_push(client_id, event, payload):
             pushed.append((client_id, event, payload))
 
-        import api.websocket as ws_mod
+        import llm_chat_skill.api.websocket as ws_mod
 
         original = ws_mod.push_event
         ws_mod.push_event = fake_push
@@ -510,14 +510,14 @@ async def test_feedback_topic_slices_conn_id_correctly():
 @pytest.mark.asyncio
 async def test_feedback_topic_rejects_uninitialized_conn():
     """连接未初始化 → 推 error 事件,不能静默"""
-    from api.websocket import dispatcher
+    from llm_chat_skill.api.websocket import dispatcher
 
     pushed = []
 
     async def fake_push(client_id, event, payload):
         pushed.append((client_id, event, payload))
 
-    import api.websocket as ws_mod
+    import llm_chat_skill.api.websocket as ws_mod
 
     original = ws_mod.push_event
     ws_mod.push_event = fake_push

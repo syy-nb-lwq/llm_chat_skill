@@ -5,8 +5,8 @@
 """
 import pytest
 
-from core.subagents.agentkit.roles import RoleRegistry, default_roles
-from core.runtime.delegation import (
+from llm_chat_skill.core.subagents.agentkit.roles import RoleRegistry, default_roles
+from llm_chat_skill.core.runtime.delegation import (
     KIND_NONE,
     KIND_PARALLEL,
     KIND_SPECIALIST,

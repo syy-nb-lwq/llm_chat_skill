@@ -8,11 +8,11 @@ import asyncio
 
 import pytest
 
-from core.subagents.agentkit.brief import (
+from llm_chat_skill.core.subagents.agentkit.brief import (
     STATUS_BLOCKED, STATUS_FAILED, STATUS_OK, ReportPacket,
 )
-from core.subagents.agentkit.messaging import MessageKind, MessageRejected
-from core.subagents.agentkit.runtime import CollaborationSession
+from llm_chat_skill.core.subagents.agentkit.messaging import MessageKind, MessageRejected
+from llm_chat_skill.core.subagents.agentkit.runtime import CollaborationSession
 
 
 def make_session(**kw):
@@ -236,7 +236,7 @@ def test_collect_reports_rejected():
 
 def test_12_topology_order_and_blocked(monkeypatch):
     """A 先完成 → B 启动；A failed → C 标 blocked（不静默跳过）。"""
-    from core.subagents import SubAgentPool
+    from llm_chat_skill.core.subagents import SubAgentPool
 
     s = make_session()
     plan, problems = s.build_plan([
@@ -267,8 +267,8 @@ def test_12_topology_order_and_blocked(monkeypatch):
 
 def test_10_upstream_block_injected_to_downstream(monkeypatch):
     """上游成功后写黑板，下游 _build_context 收到 blackboard+inputs（SOURCE_UPSTREAM）。"""
-    from core.subagents import SubAgentPool
-    from core.subagents.agentkit.sources import ContextBuilder
+    from llm_chat_skill.core.subagents import SubAgentPool
+    from llm_chat_skill.core.subagents.agentkit.sources import ContextBuilder
 
     s = make_session()
     plan, problems = s.build_plan([

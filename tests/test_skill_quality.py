@@ -12,7 +12,7 @@
 """
 import pytest
 
-from core.skills.skill_quality import SkillQualityStore
+from llm_chat_skill.core.skills.skill_quality import SkillQualityStore
 
 
 @pytest.fixture
@@ -155,8 +155,8 @@ def test_demoted_skills_set(qstore):
 @pytest.mark.asyncio
 async def test_agent_records_skill_usage(monkeypatch):
     """技能被真实使用后,使用结果要进账本。"""
-    from core.runtime.agent import Agent
-    from core.runtime.critic import ExecutionContext, TaskExecutionSummary
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.critic import ExecutionContext, TaskExecutionSummary
 
     agent = Agent(persist_session=False)
 
@@ -181,7 +181,7 @@ async def test_agent_records_skill_usage(monkeypatch):
     )
     await agent._evaluate_with_skill_quality(ctx)
 
-    from core.skills.skill_quality import get_skill_quality_store
+    from llm_chat_skill.core.skills.skill_quality import get_skill_quality_store
 
     q = get_skill_quality_store().get("日报")
     assert q.usage_total == 1
@@ -191,8 +191,8 @@ async def test_agent_records_skill_usage(monkeypatch):
 @pytest.mark.asyncio
 async def test_corrected_turn_counts_against_the_skill(monkeypatch):
     """用户纠正这一轮 → 这个技能的线上采纳率要掉下来。"""
-    from core.runtime.agent import Agent
-    from core.runtime.critic import ExecutionContext, TaskExecutionSummary
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.critic import ExecutionContext, TaskExecutionSummary
 
     agent = Agent(persist_session=False)
 
@@ -217,7 +217,7 @@ async def test_corrected_turn_counts_against_the_skill(monkeypatch):
     )
     await agent._evaluate_with_skill_quality(ctx)
 
-    from core.skills.skill_quality import get_skill_quality_store
+    from llm_chat_skill.core.skills.skill_quality import get_skill_quality_store
 
     q = get_skill_quality_store().get("日报")
     assert q.usage_total == 1
@@ -226,10 +226,10 @@ async def test_corrected_turn_counts_against_the_skill(monkeypatch):
 
 def test_publish_records_sample_run(tmp_path, monkeypatch):
     """发布/审批时跑验收样例,结果要进账本。"""
-    from core.skills.skill_quality import SkillQualityStore
+    from llm_chat_skill.core.skills.skill_quality import SkillQualityStore
 
     store = SkillQualityStore(base_path=tmp_path / "q")
-    import core.skills.skill_quality as sq
+    import llm_chat_skill.core.skills.skill_quality as sq
 
     monkeypatch.setattr(sq, "get_skill_quality_store", lambda: store)
     # 让被引用处拿到新单例
@@ -248,8 +248,8 @@ def test_publish_records_sample_run(tmp_path, monkeypatch):
 
 def test_demoted_skill_is_hidden_from_planner(tmp_path, monkeypatch):
     """降级 → planner 看不到这个技能。"""
-    from skills.manager import SkillStore
-    from skills.models import Skill
+    from llm_chat_skill.skills.manager import SkillStore
+    from llm_chat_skill.skills.models import Skill
 
     store = SkillStore(path=str(tmp_path / "skills"))
     store.add(Skill(name="坏技能", method="x", patterns=["日报"]), set_active=True)
@@ -257,13 +257,13 @@ def test_demoted_skill_is_hidden_from_planner(tmp_path, monkeypatch):
 
     assert {s.name for s in store.list_all()} == {"坏技能", "好技能"}
 
-    from core.skills.skill_quality import SkillQualityStore
+    from llm_chat_skill.core.skills.skill_quality import SkillQualityStore
 
     qstore = SkillQualityStore(base_path=tmp_path / "q")
     qstore.record_sample_run("坏技能", total=3, passed=0)
     qstore.record_sample_run("坏技能", total=3, passed=0)
 
-    import core.skills.skill_quality as sq
+    import llm_chat_skill.core.skills.skill_quality as sq
 
     monkeypatch.setattr(sq, "get_skill_quality_store", lambda: qstore)
 
@@ -276,19 +276,19 @@ def test_demoted_skill_is_hidden_from_planner(tmp_path, monkeypatch):
 
 
 def test_demoted_skill_is_not_matched(tmp_path, monkeypatch):
-    from skills.manager import SkillStore
-    from skills.models import Skill
+    from llm_chat_skill.skills.manager import SkillStore
+    from llm_chat_skill.skills.models import Skill
 
     store = SkillStore(path=str(tmp_path / "skills"))
     store.add(Skill(name="坏技能", method="x", patterns=["日报"]), set_active=True)
 
-    from core.skills.skill_quality import SkillQualityStore
+    from llm_chat_skill.core.skills.skill_quality import SkillQualityStore
 
     qstore = SkillQualityStore(base_path=tmp_path / "q")
     qstore.record_sample_run("坏技能", total=3, passed=0)
     qstore.record_sample_run("坏技能", total=3, passed=0)
 
-    import core.skills.skill_quality as sq
+    import llm_chat_skill.core.skills.skill_quality as sq
 
     monkeypatch.setattr(sq, "get_skill_quality_store", lambda: qstore)
 
@@ -297,13 +297,13 @@ def test_demoted_skill_is_not_matched(tmp_path, monkeypatch):
 
 def test_ledger_failure_does_not_disable_skills(tmp_path, monkeypatch):
     """账本挂了也不能把技能全禁掉 —— 记账失败必须降级为"不降级"。"""
-    from skills.manager import SkillStore
-    from skills.models import Skill
+    from llm_chat_skill.skills.manager import SkillStore
+    from llm_chat_skill.skills.models import Skill
 
     store = SkillStore(path=str(tmp_path / "skills"))
     store.add(Skill(name="好技能", method="x", patterns=["日报"]), set_active=True)
 
-    import core.skills.skill_quality as sq
+    import llm_chat_skill.core.skills.skill_quality as sq
 
     def _boom():
         raise RuntimeError("账本炸了")
@@ -327,7 +327,7 @@ class _EchoTool:
         self.fail = fail
 
     def schema(self):
-        from tools.base import ToolParam, ToolSchema
+        from llm_chat_skill.tools.base import ToolParam, ToolSchema
 
         return ToolSchema(
             name=self.name,
@@ -336,7 +336,7 @@ class _EchoTool:
         )
 
     def execute(self, **kwargs):
-        from tools.base import ToolResult
+        from llm_chat_skill.tools.base import ToolResult
 
         if self.fail:
             return ToolResult(success=False, error="boom")
@@ -345,7 +345,7 @@ class _EchoTool:
 
 @pytest.fixture
 def echo_tool():
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     tool = _EchoTool()
     hub = get_tool_hub()
@@ -360,10 +360,10 @@ def echo_tool():
 @pytest.mark.asyncio
 async def test_end_to_end_sample_run_to_demotion(tmp_path, echo_tool):
     """完整链路:跑验收样例 → 记进账本 → 连续失败 → 自动降级 → planner 看不到。"""
-    from core.runtime.result_validator import ResultValidator
-    from core.skills.skill_quality import SkillQualityStore
-    from skills.manager import SkillStore
-    from skills.models import Skill, SkillStep
+    from llm_chat_skill.core.runtime.result_validator import ResultValidator
+    from llm_chat_skill.core.skills.skill_quality import SkillQualityStore
+    from llm_chat_skill.skills.manager import SkillStore
+    from llm_chat_skill.skills.models import Skill, SkillStep
 
     # 1. 造一个会失败的技能(样例期望输出里绝不会出现的内容)
     skill = Skill(
@@ -382,7 +382,7 @@ async def test_end_to_end_sample_run_to_demotion(tmp_path, echo_tool):
     )
 
     qstore = SkillQualityStore(base_path=tmp_path / "q")
-    import core.skills.skill_quality as sq
+    import llm_chat_skill.core.skills.skill_quality as sq
 
 
     orig = sq.get_skill_quality_store

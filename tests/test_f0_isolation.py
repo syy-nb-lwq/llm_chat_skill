@@ -13,7 +13,7 @@ import asyncio
 
 import pytest
 
-from core.runtime.exec_context import (
+from llm_chat_skill.core.runtime.exec_context import (
     ExecContext,
     get_exec_context,
     reset_exec_context,
@@ -28,8 +28,8 @@ from core.runtime.exec_context import (
 @pytest.fixture(autouse=True)
 def workspace(tmp_path, monkeypatch):
     """把工作区指到临时目录（别污染真实 memory/workspace）。"""
-    import tools.python_exec as pe
-    import tools.script_writer as sw
+    import llm_chat_skill.tools.python_exec as pe
+    import llm_chat_skill.tools.script_writer as sw
 
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
@@ -61,7 +61,7 @@ def test_exec_context_set_and_reset():
 
 def test_run_dir_is_scoped_per_session():
     """执行目录按会话分区 —— 并发时不会抢同一个 main.py。"""
-    from tools.python_exec import _run_dir
+    from llm_chat_skill.tools.python_exec import _run_dir
 
     tokens = set_exec_context(session_id="s1")
     try:
@@ -89,7 +89,7 @@ def test_run_dir_separates_agents_in_same_session(workspace):
     同一个目录：main 和三个子智能体并发时四份产物互相覆盖，产物收集又按 mtime
     差集，用户只会看到最后一份。
     """
-    from tools.python_exec import _run_dir
+    from llm_chat_skill.tools.python_exec import _run_dir
 
     tokens = set_exec_context(session_id="s1", agent_id="main")
     try:
@@ -111,7 +111,7 @@ def test_run_dir_separates_agents_in_same_session(workspace):
 
 def test_run_dir_slugs_awkward_agent_ids():
     """返工 attempt 的 id 形如 `t0003@r2`，`@` 不能原样当目录名。"""
-    from core.runtime.exec_context import agent_dir_name
+    from llm_chat_skill.core.runtime.exec_context import agent_dir_name
 
     assert agent_dir_name("t0003@r2") == "t0003_r2"
     assert agent_dir_name("t0003@r2") != agent_dir_name("t0003@r3")
@@ -119,7 +119,7 @@ def test_run_dir_slugs_awkward_agent_ids():
 
 def test_missing_agent_shares_main_dir():
     """没设 agent 的旧调用路径与显式 main 落同一目录（不改变既有行为）。"""
-    from core.runtime.exec_context import DEFAULT_AGENT_DIR, agent_dir_name
+    from llm_chat_skill.core.runtime.exec_context import DEFAULT_AGENT_DIR, agent_dir_name
 
     assert DEFAULT_AGENT_DIR == "main"
     assert agent_dir_name("") == "main"
@@ -132,8 +132,8 @@ def test_read_file_resolves_relative_to_exec_dir(workspace):
     两个工具各自拼路径迟早算岔，表现是"脚本写完，read_file 说文件不存在"。
     所以 read_file 的候选根必须包含 `python_exec.run_dir()`。
     """
-    from tools.file_read import resolve_path
-    from tools.python_exec import run_dir
+    from llm_chat_skill.tools.file_read import resolve_path
+    from llm_chat_skill.tools.python_exec import run_dir
 
     tokens = set_exec_context(session_id="s1", agent_id="sub_x")
     try:
@@ -155,7 +155,7 @@ def test_legacy_run_files_still_resolve(workspace):
     如果只有新目录在候选根里，之前生成的文件会"突然读不到" ——
     用户看到的是"上次做的东西不见了"。
     """
-    from tools.file_read import resolve_path
+    from llm_chat_skill.tools.file_read import resolve_path
 
     tokens = set_exec_context(session_id="s1", agent_id="sub_x")
     try:
@@ -176,7 +176,7 @@ def test_two_sessions_python_exec_do_not_cross_contaminate():
     实机踩过的现象：A 期望输出 I_AM_A，实际拿到 I_AM_B。
     根因是执行目录全局单例 + 脚本固定叫 main.py。
     """
-    from tools.python_exec import PythonExecTool
+    from llm_chat_skill.tools.python_exec import PythonExecTool
 
     tool = PythonExecTool(timeout_s=20)
 
@@ -203,7 +203,7 @@ def test_two_sessions_python_exec_do_not_cross_contaminate():
 
 def test_write_script_lands_in_session_scoped_dir():
     """脚本目录按会话分区，且同一会话内稳定（下一轮还能引用）。"""
-    from tools.script_writer import WriteScriptTool
+    from llm_chat_skill.tools.script_writer import WriteScriptTool
 
     tool = WriteScriptTool()
     set_exec_context(session_id="s1")
@@ -219,7 +219,7 @@ def test_write_script_lands_in_session_scoped_dir():
 
 def test_list_scripts_only_shows_current_scope():
     """A 看不到 B 存的脚本。"""
-    from tools.script_writer import ListScriptsTool, WriteScriptTool
+    from llm_chat_skill.tools.script_writer import ListScriptsTool, WriteScriptTool
 
     async def _write(tag: str, session_id: str):
         tokens = set_exec_context(session_id=session_id)
@@ -253,8 +253,8 @@ def test_list_scripts_only_shows_current_scope():
 
 def test_tool_proposal_carries_owner(tmp_path, monkeypatch):
     """自造工具必须带归属 —— 否则"谁造的/能不能禁用"无从谈起。"""
-    import tools.proposal as mod
-    from tools.proposal import ToolProposal, ToolProposalStore, publish
+    import llm_chat_skill.tools.proposal as mod
+    from llm_chat_skill.tools.proposal import ToolProposal, ToolProposalStore, publish
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
@@ -288,8 +288,8 @@ def test_tool_proposal_carries_owner(tmp_path, monkeypatch):
 
 def test_tool_proposal_owner_defaults_to_current_context(tmp_path, monkeypatch):
     """没显式给 owner 时，从当前执行上下文补 —— 谁在造就是谁的。"""
-    import tools.proposal as mod
-    from tools.proposal import ToolProposal, ToolProposalStore
+    import llm_chat_skill.tools.proposal as mod
+    from llm_chat_skill.tools.proposal import ToolProposal, ToolProposalStore
 
     store = ToolProposalStore(base_path=tmp_path / "tools")
     monkeypatch.setattr(mod, "_store", store)
@@ -305,7 +305,7 @@ def test_tool_proposal_owner_defaults_to_current_context(tmp_path, monkeypatch):
 
 def test_tool_visibility_check():
     """visibility 的判定逻辑。"""
-    from tools.proposal import ToolProposal
+    from llm_chat_skill.tools.proposal import ToolProposal
 
     p = ToolProposal(name="v", description="x", visibility="global")
     assert p.is_visible_to(agent_id="sub_x") is True
@@ -318,8 +318,8 @@ def test_tool_visibility_check():
 
 def test_hub_can_disable_all_tools_of_an_owner():
     """一键收回某个 owner 的全部工具 —— 自造工具全局可见的代价，必须有退路。"""
-    from tools.hub import ToolHub
-    from tools.base import Tool, ToolSchema
+    from llm_chat_skill.tools.hub import ToolHub
+    from llm_chat_skill.tools.base import Tool, ToolSchema
 
     class _T(Tool):
         name = "t1"
@@ -329,7 +329,7 @@ def test_hub_can_disable_all_tools_of_an_owner():
             return ToolSchema(name=self.name, description=self.description, params=[])
 
         async def execute(self, **kwargs):
-            from tools.base import ToolResult
+            from llm_chat_skill.tools.base import ToolResult
 
             return ToolResult(success=True, data={})
 
@@ -345,7 +345,7 @@ def test_hub_can_disable_all_tools_of_an_owner():
 # ============================================================
 
 def _mk_skill(name, capability, method, patterns):
-    from skills.models import Skill
+    from llm_chat_skill.skills.models import Skill
 
     return Skill(
         name=name, version="1.0.0", capability=capability, method=method,
@@ -355,10 +355,10 @@ def _mk_skill(name, capability, method, patterns):
 
 def test_format_skills_is_two_stage(monkeypatch):
     """目录给全部（名字+一句话），详情只给召回命中的那几个。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     mgr = ManagerAgent.__new__(ManagerAgent)   # 不跑 __init__（避免读磁盘）
-    from infra.logger import get_logger
+    from llm_chat_skill.infra.logger import get_logger
 
     mgr.logger = get_logger()
     mgr.skill_store = type("S", (), {
@@ -380,8 +380,8 @@ def test_format_skills_is_two_stage(monkeypatch):
 
 def test_skill_prompt_does_not_grow_linearly(monkeypatch):
     """技能库变大时，提示词不能线性膨胀（docs/17 P1-4）。"""
-    from agents.manager import ManagerAgent
-    from infra.logger import get_logger
+    from llm_chat_skill.agents.manager import ManagerAgent
+    from llm_chat_skill.infra.logger import get_logger
 
     mgr = ManagerAgent.__new__(ManagerAgent)
     mgr.logger = get_logger()
@@ -413,7 +413,7 @@ def test_skill_prompt_does_not_grow_linearly(monkeypatch):
 
 def test_memory_search_respects_scope(tmp_path):
     """scope 不再是死字段：按作用域过滤能真的隔开。"""
-    from core.memory.memory_db import MemoryDB
+    from llm_chat_skill.core.memory.memory_db import MemoryDB
 
     db = MemoryDB(db_path=tmp_path / "memories.db")
     db.add(type="context", content="用户偏好简洁的中文日报",
@@ -437,7 +437,7 @@ def test_semantic_memory_accepts_scope_filter(tmp_path):
     """门面层能按 scope 传下去（不传 = 不过滤，保持旧行为）。"""
     import inspect
 
-    from core.memory.semantic_memory import SemanticMemoryStore
+    from llm_chat_skill.core.memory.semantic_memory import SemanticMemoryStore
 
     sig = inspect.signature(SemanticMemoryStore.search)
     assert "scopes" in sig.parameters

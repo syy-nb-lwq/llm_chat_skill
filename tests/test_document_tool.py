@@ -8,14 +8,14 @@
 """
 import pytest
 
-from tools.document import (
+from llm_chat_skill.tools.document import (
     Locator,
     detect_format,
     parse_block_range,
     parse_document,
     render_anchored_markdown,
 )
-from tools.document import LocateDocumentTool, ReadDocumentTool
+from llm_chat_skill.tools.document import LocateDocumentTool, ReadDocumentTool
 
 
 # ============================================================
@@ -200,7 +200,7 @@ def test_scanned_pdf_raises_clear_error(scanned_pdf):
 
     那是幻觉,而且看起来完全正常。
     """
-    from tools.document import DocumentError
+    from llm_chat_skill.tools.document import DocumentError
 
     with pytest.raises(DocumentError) as exc:
         parse_document(scanned_pdf)

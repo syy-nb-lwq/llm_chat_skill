@@ -26,8 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from core.intents.intent_detector import IntentDetector
-from core.intents.intent_labels import IntentLabel
+from llm_chat_skill.core.intents.intent_detector import IntentDetector
+from llm_chat_skill.core.intents.intent_labels import IntentLabel
 
 
 EVAL_FILE = Path(__file__).parent / "data" / "intent_eval.jsonl"
@@ -138,7 +138,7 @@ def test_eval_set_covers_all_labels():
 @pytest.mark.asyncio
 async def test_l1_llm_channel(live_enabled):
     """L1 闭集分类器在评估集上的准确率。"""
-    from core.intents.llm_judge import L1Classifier
+    from llm_chat_skill.core.intents.llm_judge import L1Classifier
 
     classifier = L1Classifier()
     correct = 0
@@ -184,7 +184,7 @@ async def test_l1_holdout_channel(live_enabled):
     **这条测试不打开发集** —— 它是"防过拟合"的闸门:
     开发集涨分但留出集没涨,说明改的是提示词里的句子,不是判据本身。
     """
-    from core.intents.llm_judge import L1Classifier
+    from llm_chat_skill.core.intents.llm_judge import L1Classifier
 
     if not HOLDOUT_CASES:
         pytest.skip("没有留出集")
@@ -222,7 +222,7 @@ async def test_l1_holdout2_channel(live_enabled):
     第一批留出集暴露了一个标注错误(「教我」的方向),改完提示词后
     再写第二批,继续检验"改的是判据,不是句子"。
     """
-    from core.intents.llm_judge import L1Classifier
+    from llm_chat_skill.core.intents.llm_judge import L1Classifier
 
     if not HOLDOUT2_CASES:
         pytest.skip("没有第二批留出集")

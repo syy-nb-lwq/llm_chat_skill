@@ -14,7 +14,7 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 
-from api.app import app
+from llm_chat_skill.api.app import app
 
 
 def _png_bytes(color=(255, 0, 0), size=(32, 32)) -> bytes:
@@ -88,7 +88,7 @@ def test_executable_is_still_rejected(client):
 
 def test_oversized_image_is_rejected(client):
     """图片有独立的大小上限 —— 一张图 base64 后是 1.3 倍，不能无限收。"""
-    from api.routes.artifacts import MAX_IMAGE_BYTES
+    from llm_chat_skill.api.routes.artifacts import MAX_IMAGE_BYTES
 
     big = b"\x89PNG\r\n\x1a\n" + b"0" * (MAX_IMAGE_BYTES + 10)
     resp = client.post(

@@ -11,9 +11,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from core.skills.skill_harvest import assess_value  # noqa: E402
+from llm_chat_skill.core.skills.skill_harvest import assess_value  # noqa: E402
 
 DRAFTS = Path(__file__).resolve().parent.parent / "memory" / "skills" / "drafts"
 

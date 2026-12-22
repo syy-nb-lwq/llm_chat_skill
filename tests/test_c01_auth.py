@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
 @pytest.fixture
 def client():
-    from api.app import app
+    from llm_chat_skill.api.app import app
 
     with TestClient(app) as test_client:
         yield test_client

@@ -1,7 +1,7 @@
 """Tool system tests."""
 import pytest
 
-from tools.base import Tool, ToolParam, ToolRegistry, ToolResult, ToolSchema, get_tool_registry
+from llm_chat_skill.tools.base import Tool, ToolParam, ToolRegistry, ToolResult, ToolSchema, get_tool_registry
 
 
 def test_registry_builtins_registered():
@@ -49,7 +49,7 @@ def test_tool_result_to_content():
 
 def test_register_duplicate_raises():
     registry = ToolRegistry()
-    from tools.weather import WeatherTool
+    from llm_chat_skill.tools.weather import WeatherTool
 
     registry.register(WeatherTool())
     with pytest.raises(ValueError):
@@ -58,7 +58,7 @@ def test_register_duplicate_raises():
 
 @pytest.mark.asyncio
 async def test_weather_tool_uses_httpx_async(monkeypatch):
-    from tools.weather import WeatherTool
+    from llm_chat_skill.tools.weather import WeatherTool
 
     tool = WeatherTool()
 
@@ -107,7 +107,7 @@ async def test_weather_tool_uses_httpx_async(monkeypatch):
 @pytest.mark.asyncio
 async def test_weather_tool_handles_httpx_timeout(monkeypatch):
     import httpx
-    from tools.weather import WeatherTool
+    from llm_chat_skill.tools.weather import WeatherTool
 
     tool = WeatherTool()
 
@@ -130,7 +130,7 @@ async def test_weather_tool_handles_httpx_timeout(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_search_tool_uses_async_client(monkeypatch):
-    from tools.search import SearchTool
+    from llm_chat_skill.tools.search import SearchTool
 
     tool = SearchTool()
 
@@ -199,7 +199,7 @@ async def test_search_tool_uses_async_client(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tool_hub_disconnect_closes_tools():
-    from tools.hub import get_tool_hub
+    from llm_chat_skill.tools.hub import get_tool_hub
 
     closed = {"value": False}
 

@@ -1,8 +1,8 @@
 """步数账本（docs/28 §3.4）—— 预算单位是 step，不是「轮」。"""
 import pytest
 
-from core.subagents.agentkit.roles import Budget, default_roles
-from core.runtime.step_ledger import (
+from llm_chat_skill.core.subagents.agentkit.roles import Budget, default_roles
+from llm_chat_skill.core.runtime.step_ledger import (
     KIND_TOOL,
     StepLedger,
     StepRecord,

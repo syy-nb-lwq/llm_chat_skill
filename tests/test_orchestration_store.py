@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from core.subagents.agentkit.store import (
+from llm_chat_skill.core.subagents.agentkit.store import (
     SNAPSHOT_VERSION,
     OrchestrationStore,
 )

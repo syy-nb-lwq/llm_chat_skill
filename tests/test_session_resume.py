@@ -7,12 +7,12 @@
 """
 import pytest
 
-from core.memory.session_memory import SessionMemoryStore
+from llm_chat_skill.core.memory.session_memory import SessionMemoryStore
 
 
 @pytest.fixture
 def patched_store(monkeypatch, tmp_path):
-    import core.memory.session_memory as sm_mod
+    import llm_chat_skill.core.memory.session_memory as sm_mod
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     monkeypatch.setattr(sm_mod, "get_session_memory_store", lambda: store)
@@ -21,7 +21,7 @@ def patched_store(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_init_resumes_existing_session(patched_store):
-    from core.runtime.session import SessionManager
+    from llm_chat_skill.core.runtime.session import SessionManager
 
     mgr = SessionManager()
     first = await mgr.issue_identity("conn-1")
@@ -39,7 +39,7 @@ async def test_init_resumes_existing_session(patched_store):
 @pytest.mark.asyncio
 async def test_init_without_session_id_creates_new(patched_store):
     """不带 session_id → 新建会话。"""
-    from core.runtime.session import SessionManager
+    from llm_chat_skill.core.runtime.session import SessionManager
 
     mgr = SessionManager()
     ident = await mgr.issue_identity("conn-1")
@@ -49,8 +49,8 @@ async def test_init_without_session_id_creates_new(patched_store):
 @pytest.mark.asyncio
 async def test_session_content_survives_new_manager(patched_store):
     """换一个 SessionManager(相当于进程重启)后,内容仍在。"""
-    from core.runtime.session import SessionManager
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.session import SessionManager
+    from llm_chat_skill.core.runtime.agent import Agent
 
     mgr1 = SessionManager()
     ident = await mgr1.issue_identity("conn-1")
@@ -74,8 +74,8 @@ async def test_session_content_survives_new_manager(patched_store):
 @pytest.mark.asyncio
 async def test_agent_restores_only_recent_window(patched_store):
     """恢复只装最近 N 条,更早的靠摘要/检索。"""
-    from core.runtime.agent import Agent
-    from core.runtime.session_config import session_restore_limit
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.session_config import session_restore_limit
 
     agent = Agent(session_id="s-window", persist_session=True)
     for i in range(30):
@@ -91,7 +91,7 @@ async def test_agent_restores_only_recent_window(patched_store):
 @pytest.mark.asyncio
 async def test_session_store_search_feeds_manager(patched_store):
     """指代型提问能从会话历史里检索到相关内容。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     patched_store.append_message("s-q", "user", "我们定的发布方案是灰度上线")
     patched_store.append_message("s-q", "assistant", "好的,记录下来")
@@ -104,7 +104,7 @@ async def test_session_store_search_feeds_manager(patched_store):
 
 def test_non_referential_question_does_not_search(patched_store):
     """普通问题不该触发会话检索(避免噪声)。"""
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     patched_store.append_message("s-q", "user", "我们定的发布方案是灰度上线")
     mgr = ManagerAgent()

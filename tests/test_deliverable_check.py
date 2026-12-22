@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from core.runtime.deliverable_check import check_answer
+from llm_chat_skill.core.runtime.deliverable_check import check_answer
 
 
 @pytest.fixture
@@ -159,7 +159,7 @@ def test_file_before_session_start_is_stale(ws):
 
 
 def _tool_result(success: bool, content: str = "", data=None, error: str = ""):
-    from tools.base import ToolResult
+    from llm_chat_skill.tools.base import ToolResult
 
     payload = dict(data or {})
     if content:
@@ -169,7 +169,7 @@ def _tool_result(success: bool, content: str = "", data=None, error: str = ""):
 
 def test_execution_facts_block_reports_failures():
     """回答 prompt 里要有一份"本轮执行事实"，让模型看见失败与产物。"""
-    from agents.orchestrator import OrchestratorAgent
+    from llm_chat_skill.agents.orchestrator import OrchestratorAgent
 
     orch = OrchestratorAgent.__new__(OrchestratorAgent)
     facts = orch._build_execution_facts({
@@ -183,7 +183,7 @@ def test_execution_facts_block_reports_failures():
 
 
 def test_execution_facts_block_lists_real_artifacts():
-    from agents.orchestrator import OrchestratorAgent
+    from llm_chat_skill.agents.orchestrator import OrchestratorAgent
 
     orch = OrchestratorAgent.__new__(OrchestratorAgent)
     facts = orch._build_execution_facts({
@@ -196,7 +196,7 @@ def test_execution_facts_block_lists_real_artifacts():
 
 def test_verify_deliverables_appends_note_on_failure():
     """工具失败 → 最终回答必须带失败说明（出口闸门）。"""
-    from core.runtime.agent_feedback import FeedbackMixin
+    from llm_chat_skill.core.runtime.agent_feedback import FeedbackMixin
 
     class _Agent(FeedbackMixin):
         logger = _Logger()

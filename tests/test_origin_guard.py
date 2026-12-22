@@ -9,22 +9,22 @@ from pathlib import Path
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
 @pytest.fixture
 def client():
     from fastapi.testclient import TestClient
 
-    from api.app import app
+    from llm_chat_skill.api.app import app
 
     with TestClient(app) as c:
         yield c
 
 
 def test_origin_allowed_unit(monkeypatch):
-    from api.middleware import origin_guard
-    from infra.config import config
+    from llm_chat_skill.api.middleware import origin_guard
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(
         config, "cors_allowed_origins", "http://a.test,http://b.test", raising=False
@@ -37,8 +37,8 @@ def test_origin_allowed_unit(monkeypatch):
 
 
 def test_origin_allowed_wildcard(monkeypatch):
-    from api.middleware import origin_guard
-    from infra.config import config
+    from llm_chat_skill.api.middleware import origin_guard
+    from llm_chat_skill.infra.config import config
 
     monkeypatch.setattr(config, "cors_allowed_origins", "*", raising=False)
     assert origin_guard.origin_allowed("http://evil.test") is True
@@ -70,8 +70,8 @@ def test_default_whitelist_covers_frontend_port():
 
     这个断言不是"防手滑"，是把两端配置钉在一起：改端口必须同步这里。
     """
-    from api.middleware.origin_guard import allowed_origins
-    from infra.config import config
+    from llm_chat_skill.api.middleware.origin_guard import allowed_origins
+    from llm_chat_skill.infra.config import config
 
     # 不 monkeypatch —— 断言的就是**默认值**本身
     assert "http://localhost:8888" in allowed_origins()

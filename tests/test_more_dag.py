@@ -2,10 +2,10 @@
 import asyncio
 import pytest
 
-from agents.learning import (
+from llm_chat_skill.agents.learning import (
     LearningAgent, ToolTask, resolve_params,
 )
-from tools.base import Tool, ToolResult, ToolSchema, ToolParam
+from llm_chat_skill.tools.base import Tool, ToolResult, ToolSchema, ToolParam
 
 
 # ===== resolve_params =====

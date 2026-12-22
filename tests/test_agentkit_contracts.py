@@ -6,22 +6,22 @@
 """
 import pytest
 
-from core.subagents.agentkit.brief import (
+from llm_chat_skill.core.subagents.agentkit.brief import (
     STATUS_OK,
     BriefValidator,
     DelegationPlan,
     ReportPacket,
     TaskBrief,
 )
-from core.subagents.agentkit.context import (
+from llm_chat_skill.core.subagents.agentkit.context import (
     SOURCE_BRIEF,
     SOURCE_MEMORY,
     SOURCE_TOOL,
     ContextAssembler,
     ContextBlock,
 )
-from core.subagents.agentkit.identity import AgentIdentity
-from core.subagents.agentkit.roles import (
+from llm_chat_skill.core.subagents.agentkit.identity import AgentIdentity
+from llm_chat_skill.core.subagents.agentkit.roles import (
     CAPABILITIES,
     Budget,
     Capability,
@@ -63,7 +63,7 @@ def test_identity_roundtrip():
 
 
 def test_identity_from_execution_context():
-    from core.runtime.identity import IdentityContext
+    from llm_chat_skill.core.runtime.identity import IdentityContext
 
     ctx = IdentityContext(
         session_id="s9", execution_id="e9",
@@ -127,7 +127,7 @@ def test_role_registry_rejects_duplicate():
 
 
 def test_capability_matrix_covers_all_capabilities():
-    from core.subagents.agentkit.roles import ROLE_CAPABILITY_MATRIX
+    from llm_chat_skill.core.subagents.agentkit.roles import ROLE_CAPABILITY_MATRIX
 
     for role, row in ROLE_CAPABILITY_MATRIX.items():
         missing = set(CAPABILITIES) - set(row)
@@ -319,13 +319,13 @@ def test_declared_wiring_matches_reality():
 
     # 主链 = 会被真实请求走到的代码（不是 tests）
     producers = [
-        root / "core" / "subagents" / "__init__.py",
-        root / "tools" / "subagent_tool.py",
+        root / "src" / "llm_chat_skill" / "core" / "subagents" / "__init__.py",
+        root / "src" / "llm_chat_skill" / "tools" / "subagent_tool.py",
     ]
     actual = set()
     for path in producers:
         text = path.read_text(encoding="utf-8")
-        for m in re.finditer(r"core\.subagents\.agentkit\.(\w+)", text):
+        for m in re.finditer(r"llm_chat_skill\.core\.subagents\.agentkit\.(\w+)", text):
             actual.add(m.group(1))
 
     # 声明的“主链直接 import”模块（与 __init__.py 的表格一致）

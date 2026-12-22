@@ -12,13 +12,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 
 @pytest.fixture
 def store(tmp_path):
     """隔离的 SkillStore,内置一个 demo@1.0.0 技能。"""
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir(parents=True)
@@ -107,7 +107,7 @@ def test_update_skill_bumps_over_existing_version(store):
 
 def test_update_skill_does_not_touch_similar_names(tmp_path):
     """demo 的更新不能误伤 demo2(前缀重叠)。"""
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir(parents=True)
@@ -133,7 +133,7 @@ def test_update_skill_does_not_touch_similar_names(tmp_path):
 
 
 def test_update_skill_missing_skill_is_noop(tmp_path):
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir(parents=True)
@@ -148,7 +148,7 @@ def test_update_skill_missing_skill_is_noop(tmp_path):
 
 def test_delete_by_name_does_not_touch_similar_names(tmp_path):
     """删除 demo 不能误删 demo2(前缀重叠导致的数据丢失)。"""
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir(parents=True)
@@ -181,7 +181,7 @@ def test_delete_by_name_does_not_touch_similar_names(tmp_path):
 
 
 def test_delete_version_does_not_touch_other_versions(tmp_path):
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir(parents=True)
@@ -218,7 +218,7 @@ def test_persist_demotes_other_versions(store):
     否则测不到"旧 active 没被降级"这个真问题。
     """
     skill_store, skills_dir = store
-    from skills.models import Skill
+    from llm_chat_skill.skills.models import Skill
 
     (skills_dir / "demo@1.0.0.yaml").write_text(
         "name: demo\nversion: 1.0.0\ncapability: a\n"
@@ -247,7 +247,7 @@ def test_persist_demotes_other_versions(store):
 
 def test_registry_reports_multiple_active_conflict(tmp_path):
     """磁盘上真出现两个 active 时，registry 必须报出来而不是静默取最后一个。"""
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
 
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir(parents=True)

@@ -31,8 +31,9 @@ _SKIP_DIRS = {
 
 def _iter_py_files():
     for path in ROOT.rglob("*.py"):
-        parts = set(path.parts)
-        if parts & _SKIP_DIRS:
+        rel_parts = path.relative_to(ROOT).parts
+        # 只按仓库根下的目录名跳过（core/memory 是代码包，不能跳）
+        if rel_parts[0] in _SKIP_DIRS or "__pycache__" in rel_parts:
             continue
         yield path
 
@@ -54,26 +55,26 @@ def test_all_python_files_parse():
 
 
 @pytest.mark.parametrize("module", [
-    "core.runtime.event_bus",
-    "core.runtime.goal_runner",
-    "core.subagents",
-    "core.policy.capabilities",
-    "core.runtime.correction",
-    "core.skills.skill_quality",
-    "core.runtime.trace",
-    "core.intents.llm_judge",
-    "core.intents.intent_labels",
-    "tools.proposal",
-    "tools.declarative",
-    "tools.script_tool",
-    "tools.meta_tools",
-    "tools.subagent_tool",
-    "tools.document",
-    "tools.python_exec",
-    "tools.script_writer",
-    "tools.web_fetch",
-    "agents.orchestrator",
-    "agents.learning",
+    "llm_chat_skill.core.runtime.event_bus",
+    "llm_chat_skill.core.runtime.goal_runner",
+    "llm_chat_skill.core.subagents",
+    "llm_chat_skill.core.policy.capabilities",
+    "llm_chat_skill.core.runtime.correction",
+    "llm_chat_skill.core.skills.skill_quality",
+    "llm_chat_skill.core.runtime.trace",
+    "llm_chat_skill.core.intents.llm_judge",
+    "llm_chat_skill.core.intents.intent_labels",
+    "llm_chat_skill.tools.proposal",
+    "llm_chat_skill.tools.declarative",
+    "llm_chat_skill.tools.script_tool",
+    "llm_chat_skill.tools.meta_tools",
+    "llm_chat_skill.tools.subagent_tool",
+    "llm_chat_skill.tools.document",
+    "llm_chat_skill.tools.python_exec",
+    "llm_chat_skill.tools.script_writer",
+    "llm_chat_skill.tools.web_fetch",
+    "llm_chat_skill.agents.orchestrator",
+    "llm_chat_skill.agents.learning",
 ])
 def test_key_modules_import(module):
     """关键模块必须真的能 import。
@@ -90,7 +91,7 @@ def test_event_bus_roundtrip():
     """event_bus 真的能用（不只是能 import）。"""
     import asyncio
 
-    from core.runtime.event_bus import clear_emitter, emit, get_emitter, set_emitter
+    from llm_chat_skill.core.runtime.event_bus import clear_emitter, emit, get_emitter, set_emitter
 
     received = []
 
@@ -118,7 +119,7 @@ def test_event_bus_swallows_emitter_errors():
     """观测坏了不能拖垮任务 —— emit 失败必须静默。"""
     import asyncio
 
-    from core.runtime.event_bus import clear_emitter, emit, set_emitter
+    from llm_chat_skill.core.runtime.event_bus import clear_emitter, emit, set_emitter
 
     async def boom(name, payload):
         raise RuntimeError("emitter 炸了")
@@ -138,7 +139,7 @@ def test_redact_secrets_masks_keys():
     注意：这里用**明显的假串**，不要拿真实 key 的前缀当测试数据 ——
     那等于把真实凭据的一部分提交进仓库。
     """
-    from infra.logger import redact_secrets
+    from llm_chat_skill.infra.logger import redact_secrets
 
     fake_key = "sk-FAKE0000fakefakefake0000"
     assert fake_key not in redact_secrets(
@@ -196,14 +197,14 @@ def test_no_real_looking_keys_in_repo():
 
 
 def test_redact_secrets_leaves_normal_text():
-    from infra.logger import redact_secrets
+    from llm_chat_skill.infra.logger import redact_secrets
 
     text = "帮我查一下 Python 3.13 的新特性, 不需要密钥"
     assert redact_secrets(text) == text
 
 
 def test_redact_never_raises():
-    from infra.logger import redact_secrets
+    from llm_chat_skill.infra.logger import redact_secrets
 
     assert redact_secrets(None) == ""
     assert isinstance(redact_secrets({"a": 1}), str)

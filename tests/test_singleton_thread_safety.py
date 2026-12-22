@@ -15,10 +15,10 @@ import pytest
 
 
 CASES = [
-    ("core.memory.session_memory", "get_session_memory_store", "SessionMemoryStore", "reset_session_memory_store", "_session_store"),
-    ("core.memory.memory_db", "get_memory_db", "MemoryDB", "reset_memory_db", "_memory_db"),
-    ("core.memory.semantic_memory", "get_semantic_memory", "SemanticMemoryStore", "reset_semantic_memory", "_semantic_memory"),
-    ("core.skills.skill_quality", "get_skill_quality_store", "SkillQualityStore", "reset_skill_quality_store", "_store"),
+    ("llm_chat_skill.core.memory.session_memory", "get_session_memory_store", "SessionMemoryStore", "reset_session_memory_store", "_session_store"),
+    ("llm_chat_skill.core.memory.memory_db", "get_memory_db", "MemoryDB", "reset_memory_db", "_memory_db"),
+    ("llm_chat_skill.core.memory.semantic_memory", "get_semantic_memory", "SemanticMemoryStore", "reset_semantic_memory", "_semantic_memory"),
+    ("llm_chat_skill.core.skills.skill_quality", "get_skill_quality_store", "SkillQualityStore", "reset_skill_quality_store", "_store"),
 ]
 
 #: 在**收集阶段**（conftest 的 autouse fixture 生效之前）把真实 getter 存下来。

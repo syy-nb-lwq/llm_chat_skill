@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from skills.loader import SkillLoader
-from skills.registry import SkillRegistry, _has_cycle
-from skills.models import Skill, SkillStep
+from llm_chat_skill.skills.loader import SkillLoader
+from llm_chat_skill.skills.registry import SkillRegistry, _has_cycle
+from llm_chat_skill.skills.models import Skill, SkillStep
 
 
 SAMPLE_YAML = textwrap.dedent("""

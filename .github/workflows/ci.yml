@@ -60,9 +60,9 @@ jobs:
       - name: Ruff
         run: ruff check . --output-format=github
 
-      # 事件名是前后端唯一契约，events.js 必须能从 core/events.py 原样生成。
+      # 事件名是前后端唯一契约，events.js 必须能从 core/runtime/events.py 原样生成。
       # 手改 events.js 或只改一端，这一步会红。
-      - name: 事件契约（events.js 与 core/events.py 同源）
+      - name: 事件契约（events.js 与 core/runtime/events.py 同源）
         run: python scripts/gen_events_js.py --check
 
       # requirements.txt 的上下界必须能被当前解释器解析（防止写成非法版本号）

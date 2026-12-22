@@ -14,9 +14,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
 
-from core.runtime.events import AUDIT_EVENTS, EVENT_CONSTANTS, STREAM_EVENTS  # noqa: E402
+from llm_chat_skill.core.runtime.events import AUDIT_EVENTS, EVENT_CONSTANTS, STREAM_EVENTS  # noqa: E402
 
 TARGET = ROOT / "frontend" / "src" / "events.js"
 

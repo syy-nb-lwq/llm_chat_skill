@@ -8,9 +8,9 @@ import asyncio
 
 import pytest
 
-from core.subagents.agentkit.brief import ReportPacket
-from core.subagents.agentkit.runtime import CollaborationSession
-from core.subagents import SubAgentPool
+from llm_chat_skill.core.subagents.agentkit.brief import ReportPacket
+from llm_chat_skill.core.subagents.agentkit.runtime import CollaborationSession
+from llm_chat_skill.core.subagents import SubAgentPool
 
 
 def make_session(**kw):

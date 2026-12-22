@@ -21,7 +21,7 @@ import pytest
 
 def test_utf8_stream_encodes_str_to_utf8_bytes():
     """_Utf8Stream.write 应把 str 先编码为 UTF-8 bytes 再写入底层流。"""
-    from infra.logger import _Utf8Stream
+    from llm_chat_skill.infra.logger import _Utf8Stream
 
     sink = io.BytesIO()
     s = _Utf8Stream(sink)
@@ -32,7 +32,7 @@ def test_utf8_stream_encodes_str_to_utf8_bytes():
 
 def test_utf8_stream_passthrough_for_bytes():
     """_Utf8Stream.write 接收到 bytes 时应原样下传。"""
-    from infra.logger import _Utf8Stream
+    from llm_chat_skill.infra.logger import _Utf8Stream
 
     sink = io.BytesIO()
     s = _Utf8Stream(sink)
@@ -42,7 +42,7 @@ def test_utf8_stream_passthrough_for_bytes():
 
 def test_utf8_stream_handles_unencodable_via_replace():
     """当某些字符在窄代码页下不可编码时,应使用 errors='replace' 而不是抛错。"""
-    from infra.logger import _Utf8Stream
+    from llm_chat_skill.infra.logger import _Utf8Stream
 
     sink = io.BytesIO()
     s = _Utf8Stream(sink, encoding="ascii")
@@ -54,7 +54,7 @@ def test_utf8_stream_handles_unencodable_via_replace():
 
 
 def test_utf8_stream_flush_and_isatty():
-    from infra.logger import _Utf8Stream
+    from llm_chat_skill.infra.logger import _Utf8Stream
 
     sink = io.BytesIO()
     s = _Utf8Stream(sink)
@@ -67,7 +67,7 @@ def test_utf8_stream_flush_and_isatty():
 
 def test_logger_stream_handler_consumes_utf8_stream(monkeypatch):
     """StreamHandler(_Utf8Stream(raw)) 能把日志写入二进制流,字节是 UTF-8。"""
-    from infra import logger as logger_mod
+    from llm_chat_skill.infra import logger as logger_mod
 
     # 不污染全局 _logger,直接用 stdlib logger + handler
     test_logger = logging.getLogger("test_m0_05_stream_handler")
@@ -92,7 +92,7 @@ def test_logger_stream_handler_consumes_utf8_stream(monkeypatch):
 @pytest.fixture
 def mem_db(tmp_path):
     """构造一个隔离在 tmp_path 的 MemoryDB 实例。"""
-    from core.memory.memory_db import MemoryDB
+    from llm_chat_skill.core.memory.memory_db import MemoryDB
 
     db_path = tmp_path / "memory.db"
     return MemoryDB(db_path=db_path)

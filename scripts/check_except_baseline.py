@@ -22,8 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_FILE = ROOT / ".except_baseline"
 
-#: 统计范围：业务代码。测试里大量 fixture 用宽捕获，不纳入。
-DIRS = ["api", "core", "agents", "tools", "skills", "infra"]
+#: 统计范围：包内业务代码（src/llm_chat_skill）。测试里大量 fixture 用宽捕获，不纳入。
+PKG = ROOT / "src" / "llm_chat_skill"
 
 #: 只统计裸 `except Exception`（含 `as e`），不统计 `except (A, B)`
 NEEDLE = "except Exception"
@@ -39,8 +39,7 @@ def count_occurrences() -> tuple[int, list[tuple[str, int]]]:
 
     total = 0
     per_file: list[tuple[str, int]] = []
-    for d in DIRS:
-        for path in (ROOT / d).rglob("*.py"):
+    for path in PKG.rglob("*.py"):
             if "__pycache__" in path.parts:
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore")

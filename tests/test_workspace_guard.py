@@ -18,7 +18,7 @@ import os
 
 import pytest
 
-from core.policy.workspace_paths import (
+from llm_chat_skill.core.policy.workspace_paths import (
     ERR_RESERVED,
     WorkspacePathError,
     guard_write,
@@ -146,8 +146,8 @@ def test_within_handles_symlink_escape(tmp_path):
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
-    import tools.python_exec as pe
-    import tools.script_writer as sw
+    import llm_chat_skill.tools.python_exec as pe
+    import llm_chat_skill.tools.script_writer as sw
 
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
@@ -159,7 +159,7 @@ def workspace(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_artifact_into_infra_dir_is_skipped(workspace):
     """脚本写 `_run/x.txt` 时，产物复制不能盖进执行目录树。"""
-    from tools.python_exec import PythonExecTool
+    from llm_chat_skill.tools.python_exec import PythonExecTool
 
     code = (
         "from pathlib import Path\n"
@@ -180,7 +180,7 @@ async def test_artifact_into_infra_dir_is_skipped(workspace):
 @pytest.mark.asyncio
 async def test_normal_artifact_still_collected(workspace):
     """守卫不能误伤正常产物。"""
-    from tools.python_exec import PythonExecTool
+    from llm_chat_skill.tools.python_exec import PythonExecTool
 
     r = await PythonExecTool().execute(
         code="from pathlib import Path\n"
@@ -200,7 +200,7 @@ async def test_symlinked_artifact_source_is_skipped(workspace, tmp_path):
     的软链；产物收集按 mtime 差集复制时，复制的是**链接目标的内容**。
     脚本自己不需要读到它 —— 这条链子就是数据外流通道。
     """
-    from tools.python_exec import PythonExecTool
+    from llm_chat_skill.tools.python_exec import PythonExecTool
 
     secret = tmp_path / "id_rsa"
     secret.write_text("PRIVATE-KEY-MATERIAL", encoding="utf-8")
@@ -227,7 +227,7 @@ async def test_symlinked_artifact_source_is_skipped(workspace, tmp_path):
 @pytest.mark.asyncio
 async def test_write_script_rejects_dirty_run_id(workspace, tmp_path):
     """子目录名是构造函数参数，不能默认调用方传干净的。"""
-    from tools.script_writer import WriteScriptTool
+    from llm_chat_skill.tools.script_writer import WriteScriptTool
 
     for bad in ["../..", "../../outside", "C:/tmp", "/abs"]:
         r = await WriteScriptTool(run_id=bad).execute(name="a.py", content="x")
@@ -239,8 +239,8 @@ async def test_write_script_rejects_dirty_run_id(workspace, tmp_path):
 @pytest.mark.asyncio
 async def test_write_script_isolates_agents_in_same_session(workspace):
     """同会话两个 agent 存同名脚本，不能互相覆盖（而且是静默的）。"""
-    from core.runtime.exec_context import reset_exec_context, set_exec_context
-    from tools.script_writer import WriteScriptTool
+    from llm_chat_skill.core.runtime.exec_context import reset_exec_context, set_exec_context
+    from llm_chat_skill.tools.script_writer import WriteScriptTool
 
     async def _save(agent: str) -> str:
         tokens = set_exec_context(session_id="s1", agent_id=agent)
@@ -263,8 +263,8 @@ async def test_write_script_isolates_agents_in_same_session(workspace):
 @pytest.mark.asyncio
 async def test_write_script_default_dir_has_agent_level(workspace):
     """默认落点 = `<会话scope>/<agent>`：会话层稳定，agent 层隔离。"""
-    from core.runtime.exec_context import reset_exec_context, set_exec_context
-    from tools.script_writer import WriteScriptTool
+    from llm_chat_skill.core.runtime.exec_context import reset_exec_context, set_exec_context
+    from llm_chat_skill.tools.script_writer import WriteScriptTool
 
     tokens = set_exec_context(session_id="s1", agent_id="sub_9")
     try:
@@ -284,7 +284,7 @@ async def test_write_script_default_dir_has_agent_level(workspace):
 
 @pytest.fixture
 def artifact_root(tmp_path, monkeypatch):
-    import api.routes.artifacts as artifacts_mod
+    import llm_chat_skill.api.routes.artifacts as artifacts_mod
 
     ws = tmp_path / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
@@ -327,7 +327,7 @@ def test_list_skips_symlink_escape(artifact_root):
 
     from fastapi.testclient import TestClient
 
-    from api.app import app
+    from llm_chat_skill.api.app import app
 
     with TestClient(app) as c:
         data = c.get("/api/artifacts").json()

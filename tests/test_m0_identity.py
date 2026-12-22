@@ -10,9 +10,9 @@ import asyncio
 
 import pytest
 
-from core.runtime.identity import IdentityContext, new_id
-from core.runtime.critic import build_execution_context
-from tools.base import ToolResult
+from llm_chat_skill.core.runtime.identity import IdentityContext, new_id
+from llm_chat_skill.core.runtime.critic import build_execution_context
+from llm_chat_skill.tools.base import ToolResult
 
 
 def test_new_id_format():
@@ -82,8 +82,8 @@ def test_build_execution_context_fallback_when_meta_attempts_missing():
 @pytest.mark.asyncio
 async def test_agent_handle_unique_execution_id_per_call(monkeypatch, stub_intent):
     """同 session 多次 handle 必须生成不同 execution_id。"""
-    from infra.llm import LLMClient
-    from core.runtime.agent import Agent
+    from llm_chat_skill.infra.llm import LLMClient
+    from llm_chat_skill.core.runtime.agent import Agent
 
     stub_intent("chitchat")   # 意图由 L1 判;测试里要"走直答"就 stub L1
 
@@ -106,9 +106,9 @@ async def test_agent_handle_unique_execution_id_per_call(monkeypatch, stub_inten
             async for c in self._stream(messages):
                 yield c
 
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: StubLLM())
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: StubLLM())
-    from infra import llm as _l
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: StubLLM())
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: StubLLM())
+    from llm_chat_skill.infra import llm as _l
     _l._llm_client = None
 
     a = Agent(session_id="s1")
@@ -124,7 +124,7 @@ async def test_agent_handle_unique_execution_id_per_call(monkeypatch, stub_inten
 @pytest.mark.asyncio
 async def test_learning_records_meta_attempts_and_latency(monkeypatch):
     """LearningAgent.execute_tool 必须在 result.meta 中写入 attempts/latency。"""
-    from agents.learning import LearningAgent
+    from llm_chat_skill.agents.learning import LearningAgent
 
     learn = LearningAgent()
     # 让 hub.get_tool 接受 "demo"

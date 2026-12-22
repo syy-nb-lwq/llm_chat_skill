@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from core.runtime.goal_runner import (
+from llm_chat_skill.core.runtime.goal_runner import (
     STOP_BUDGET,
     STOP_CLARIFY,
     STOP_DISABLED,
@@ -30,7 +30,7 @@ from core.runtime.goal_runner import (
     run_goal_loop,
     summarize_results,
 )
-from core.subagents import (
+from llm_chat_skill.core.subagents import (
     STATUS_DONE,
     STATUS_FAILED,
     STATUS_TIMEOUT,
@@ -448,7 +448,7 @@ async def test_events_are_emitted(monkeypatch):
 # ============================================================
 
 def test_is_only_preparatory():
-    from core.runtime.goal_runner import is_only_preparatory
+    from llm_chat_skill.core.runtime.goal_runner import is_only_preparatory
 
     assert is_only_preparatory([{"type": "create_tool"}]) is True
     assert is_only_preparatory([{"type": "create_tool"}, {"type": "write_script"}]) is True
@@ -549,8 +549,8 @@ async def test_subagent_converts_plan_dicts_to_tooltask(monkeypatch):
     `'dict' object has no attribute 'id'` —— 而且因为异常被任务状态吞掉，
     表面上只看到"失败"，看不到原因。
     """
-    import agents.learning as learning_mod
-    import agents.manager as manager_mod
+    import llm_chat_skill.agents.learning as learning_mod
+    import llm_chat_skill.agents.manager as manager_mod
 
     captured = {}
 
@@ -583,8 +583,8 @@ async def test_subagent_converts_plan_dicts_to_tooltask(monkeypatch):
 @pytest.mark.asyncio
 async def test_subagent_blocks_recursive_tools(monkeypatch):
     """子智能体不能再用 run_subagents —— 否则会递归爆炸。"""
-    import agents.learning as learning_mod
-    import agents.manager as manager_mod
+    import llm_chat_skill.agents.learning as learning_mod
+    import llm_chat_skill.agents.manager as manager_mod
 
     captured = {}
 
@@ -625,8 +625,8 @@ async def test_subagent_receives_main_context(monkeypatch):
     子智能体只拿到「提交视频生成任务」一句，既不知道是哪个视频，
     也不知道前面建了哪些文件、试过哪些接口 —— 只能从头猜。
     """
-    import agents.manager as manager_mod
-    import core.subagents as sa
+    import llm_chat_skill.agents.manager as manager_mod
+    import llm_chat_skill.core.subagents as sa
 
     captured = {}
 
@@ -654,8 +654,8 @@ async def test_subagent_receives_main_context(monkeypatch):
 @pytest.mark.asyncio
 async def test_subagent_context_defaults_to_none(monkeypatch):
     """没有主上下文时也不能崩（独立调用场景）。"""
-    import agents.manager as manager_mod
-    import core.subagents as sa
+    import llm_chat_skill.agents.manager as manager_mod
+    import llm_chat_skill.core.subagents as sa
 
     captured = {}
 
@@ -681,9 +681,9 @@ async def test_subagent_checks_gate_completion(monkeypatch, tmp_path):
 
     改造前 `_execute` 是 `if findings: DONE`，所以"做了个开头就汇报完成"。
     """
-    import agents.learning as learning_mod
-    import agents.manager as manager_mod
-    from core.subagents.agentkit.brief import AcceptanceCheck, TaskBrief
+    import llm_chat_skill.agents.learning as learning_mod
+    import llm_chat_skill.agents.manager as manager_mod
+    from llm_chat_skill.core.subagents.agentkit.brief import AcceptanceCheck, TaskBrief
 
     target = tmp_path / "out.py"
 
@@ -718,9 +718,9 @@ async def test_subagent_checks_gate_completion(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_subagent_checks_pass_marks_done(monkeypatch, tmp_path):
-    import agents.learning as learning_mod
-    import agents.manager as manager_mod
-    from core.subagents.agentkit.brief import AcceptanceCheck, TaskBrief
+    import llm_chat_skill.agents.learning as learning_mod
+    import llm_chat_skill.agents.manager as manager_mod
+    from llm_chat_skill.core.subagents.agentkit.brief import AcceptanceCheck, TaskBrief
 
     target = tmp_path / "out.py"
 

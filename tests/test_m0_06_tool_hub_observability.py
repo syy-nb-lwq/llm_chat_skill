@@ -13,9 +13,9 @@ from typing import Any, Dict, List, Optional
 import pytest
 from fastapi.testclient import TestClient
 
-from tools.base import Tool, ToolResult, ToolSchema
-from tools.hub import ToolHub, reset_tool_hub
-from tools.sources.base import SourceType, ToolSource, ToolSourceBase
+from llm_chat_skill.tools.base import Tool, ToolResult, ToolSchema
+from llm_chat_skill.tools.hub import ToolHub, reset_tool_hub
+from llm_chat_skill.tools.sources.base import SourceType, ToolSource, ToolSourceBase
 
 
 # ===== Fake sources for controllable scenarios =====
@@ -297,13 +297,13 @@ class TestHealthEndpoint:
         # 真实跑一次 connect_all 让两个源分别进入 connected / failed 状态
         await controlled.connect_all()
 
-        import tools.hub as hub_mod
+        import llm_chat_skill.tools.hub as hub_mod
         monkeypatch.setattr(hub_mod, "_hub", controlled)
         monkeypatch.setattr(hub_mod, "_builtin_tools_added", True)
 
         # 用一个最小 FastAPI app 避免触发完整 startup(config.validate 会要求 OPENAI_API_KEY)
         from fastapi import FastAPI
-        from api.routes.health import health as health_endpoint
+        from llm_chat_skill.api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)
@@ -347,12 +347,12 @@ class TestHealthEndpoint:
         ))
         await controlled.connect_all()
 
-        import tools.hub as hub_mod
+        import llm_chat_skill.tools.hub as hub_mod
         monkeypatch.setattr(hub_mod, "_hub", controlled)
         monkeypatch.setattr(hub_mod, "_builtin_tools_added", True)
 
         from fastapi import FastAPI
-        from api.routes.health import health as health_endpoint
+        from llm_chat_skill.api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)
@@ -366,12 +366,12 @@ class TestHealthEndpoint:
         """未注册任何源时应返回 ok(不影响基本健康)。"""
         controlled = ToolHub()
 
-        import tools.hub as hub_mod
+        import llm_chat_skill.tools.hub as hub_mod
         monkeypatch.setattr(hub_mod, "_hub", controlled)
         monkeypatch.setattr(hub_mod, "_builtin_tools_added", True)
 
         from fastapi import FastAPI
-        from api.routes.health import health as health_endpoint
+        from llm_chat_skill.api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)
@@ -384,7 +384,7 @@ class TestHealthEndpoint:
 
     def test_health_endpoint_hub_error_degrades_gracefully(self, monkeypatch):
         """ToolHub 自身异常时,健康检查不应 500,而是降级返回。"""
-        from tools import hub as hub_mod
+        from llm_chat_skill.tools import hub as hub_mod
 
         def boom():
             raise RuntimeError("hub 坏了")
@@ -392,7 +392,7 @@ class TestHealthEndpoint:
         monkeypatch.setattr(hub_mod, "get_tool_hub", boom)
 
         from fastapi import FastAPI
-        from api.routes.health import health as health_endpoint
+        from llm_chat_skill.api.routes.health import health as health_endpoint
 
         app = FastAPI()
         app.get("/api/health")(health_endpoint)

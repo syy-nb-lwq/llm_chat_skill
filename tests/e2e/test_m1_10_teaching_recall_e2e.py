@@ -52,9 +52,9 @@ async def test_three_round_teaching_reaches_draft(e2e_env):
     runtime = e2e_env["runtime"]
     llm = e2e_env["llm"]
 
-    from agents.skill_trainer import SkillTrainer
-    from agents.teaching_session import TeachingSessionStore, TeachingStatus
-    from skills.manager import SkillStore
+    from llm_chat_skill.agents.skill_trainer import SkillTrainer
+    from llm_chat_skill.agents.teaching_session import TeachingSessionStore, TeachingStatus
+    from llm_chat_skill.skills.manager import SkillStore
 
     # 把 SkillTrainer 内部的 SkillStore 切到 isolated dir
     skill_store = SkillStore(path=str(runtime["skills_path"]))
@@ -123,10 +123,10 @@ async def test_confirm_publish_then_restart_then_recall(e2e_env):
     runtime = e2e_env["runtime"]
     llm = e2e_env["llm"]
 
-    from agents.skill_trainer import SkillTrainer
-    from agents.teaching_session import TeachingSessionStore, TeachingStatus
-    from agents.manager import ManagerAgent
-    from skills.manager import SkillStore, reset_skill_store
+    from llm_chat_skill.agents.skill_trainer import SkillTrainer
+    from llm_chat_skill.agents.teaching_session import TeachingSessionStore, TeachingStatus
+    from llm_chat_skill.agents.manager import ManagerAgent
+    from llm_chat_skill.skills.manager import SkillStore, reset_skill_store
 
     user_id = "bob"
     session_id = "s-e2e-2"
@@ -199,7 +199,7 @@ async def test_confirm_publish_then_restart_then_recall(e2e_env):
 
     # ---------- 2) 模拟重启:清单例 → 重新加载 ----------
     reset_skill_store()
-    from agents import teaching_session as ts_mod
+    from llm_chat_skill.agents import teaching_session as ts_mod
     ts_mod.reset_teaching_store()
 
     new_store = SkillStore(path=str(runtime["skills_path"]))
@@ -231,7 +231,7 @@ async def test_confirm_publish_then_restart_then_recall(e2e_env):
         "tool_tasks": [],  # 纯方法论技能,无工具
     })
 
-    from core.runtime.context import Context
+    from llm_chat_skill.core.runtime.context import Context
     ctx = Context()
     plan = await manager.plan("帮我整理今天的工作日报", ctx)
 
@@ -252,11 +252,11 @@ async def test_execution_record_carries_skill_version(e2e_env):
     runtime = e2e_env["runtime"]
     llm = e2e_env["llm"]
 
-    from agents.skill_trainer import SkillTrainer
-    from agents.teaching_session import TeachingSessionStore, TeachingStatus
-    from core.runtime.agent import Agent
-    from core.runtime.critic import build_execution_context
-    from skills.manager import SkillStore
+    from llm_chat_skill.agents.skill_trainer import SkillTrainer
+    from llm_chat_skill.agents.teaching_session import TeachingSessionStore, TeachingStatus
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.critic import build_execution_context
+    from llm_chat_skill.skills.manager import SkillStore
 
     user_id = "carol"
     session_id = "s-e2e-3"
@@ -289,7 +289,7 @@ async def test_execution_record_carries_skill_version(e2e_env):
     assert ok and skill is not None
 
     # ---------- 模拟重启 ----------
-    from skills import manager as skill_mod
+    from llm_chat_skill.skills import manager as skill_mod
     skill_mod.reset_skill_store()
     fresh_store = SkillStore(path=str(runtime["skills_path"]))
     skill_mod._store = fresh_store
@@ -356,9 +356,9 @@ async def test_persisted_yaml_is_immutable_and_active(e2e_env):
     runtime = e2e_env["runtime"]
     llm = e2e_env["llm"]
 
-    from agents.skill_trainer import SkillTrainer
-    from agents.teaching_session import TeachingSessionStore, TeachingStatus
-    from skills.manager import SkillStore
+    from llm_chat_skill.agents.skill_trainer import SkillTrainer
+    from llm_chat_skill.agents.teaching_session import TeachingSessionStore, TeachingStatus
+    from llm_chat_skill.skills.manager import SkillStore
 
     user_id = "dave"
     session_id = "s-e2e-4"

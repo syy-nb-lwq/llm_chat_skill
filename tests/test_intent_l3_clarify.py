@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from core.intents.clarifier import (
+from llm_chat_skill.core.intents.clarifier import (
     ClarificationRequest,
     L3Clarifier,
     detect_missing_slot,
@@ -61,8 +61,8 @@ class _FakeLLM:
 
 def _patch_llm(monkeypatch, responses):
     fake = _FakeLLM(responses)
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
-    from infra import llm as llm_mod
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: fake)
+    from llm_chat_skill.infra import llm as llm_mod
     llm_mod._llm_client = None
     return fake
 
@@ -181,9 +181,9 @@ class _PlanLLM:
 
 def _patch_plan_llm(monkeypatch, plan_json):
     fake = _PlanLLM(plan_json)
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
-    from infra import llm as llm_mod
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: fake)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: fake)
+    from llm_chat_skill.infra import llm as llm_mod
     llm_mod._llm_client = None
     return fake
 
@@ -192,7 +192,7 @@ def _patch_plan_llm(monkeypatch, plan_json):
 async def test_manager_l1_clarify_goes_to_l3(monkeypatch):
     """L1 判 clarify(高置信)→ 直接进 L3,不再调 L2。"""
     fake = _patch_plan_llm(monkeypatch, "{}")
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     m.l1_classifier.classify = _fake_classify("clarify", 0.95)
@@ -208,7 +208,7 @@ async def test_manager_l2_empty_plan_with_uncertain_l1_goes_to_l3(monkeypatch):
     _patch_plan_llm(monkeypatch, json.dumps({
         "plan_detail": "", "selected_skill": "", "tool_tasks": [],
     }))
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     m.l1_classifier.classify = _fake_classify("clarify", 0.4)
@@ -223,7 +223,7 @@ async def test_manager_empty_plan_with_confident_task_does_not_clarify(monkeypat
     _patch_plan_llm(monkeypatch, json.dumps({
         "plan_detail": "", "selected_skill": "", "tool_tasks": [],
     }))
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     m.l1_classifier.classify = _fake_classify("task", 0.95)
@@ -237,7 +237,7 @@ async def test_manager_low_confidence_chitchat_does_not_clarify(monkeypatch):
     _patch_plan_llm(monkeypatch, json.dumps({
         "plan_detail": "", "selected_skill": "", "tool_tasks": [],
     }))
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     m = ManagerAgent()
     m.l1_classifier.classify = _fake_classify("chitchat", 0.4)
@@ -247,8 +247,8 @@ async def test_manager_low_confidence_chitchat_does_not_clarify(monkeypatch):
 
 def _fake_classify(label, confidence):
     """造一个 classify() 替身。"""
-    from core.intents.llm_judge import IntentDecision
-    from core.intents.intent_labels import IntentLabel
+    from llm_chat_skill.core.intents.llm_judge import IntentDecision
+    from llm_chat_skill.core.intents.intent_labels import IntentLabel
 
     async def _classify(user_input, recent_turns=None, profile=""):
         return IntentDecision(
@@ -265,13 +265,13 @@ def _fake_classify(label, confidence):
 @pytest.mark.asyncio
 async def test_agent_clarification_branch(monkeypatch):
     """意图不明 → 产出澄清事件 + 问题文本,不进 critic。"""
-    from agents.manager import IntentType
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType
+    from llm_chat_skill.core.runtime.agent import Agent
 
     monkeypatch.setattr(
-        "core.runtime.agent_base.get_llm_client", lambda: _PlanLLM("{}")
+        "llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: _PlanLLM("{}")
     )
-    from infra import llm as llm_mod
+    from llm_chat_skill.infra import llm as llm_mod
     llm_mod._llm_client = None
 
     agent = Agent(persist_session=False)
@@ -279,12 +279,12 @@ async def test_agent_clarification_branch(monkeypatch):
 
     # 澄清器走模板兜底(不依赖 LLM)
     monkeypatch.setattr(
-        "core.intents.clarifier.get_clarifier",
+        "llm_chat_skill.core.intents.clarifier.get_clarifier",
         lambda: L3Clarifier(max_rounds=1),
     )
-    from infra import llm as llm_mod2
+    from llm_chat_skill.infra import llm as llm_mod2
     llm_mod2._llm_client = None
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: _PlanLLM("{}"))
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: _PlanLLM("{}"))
 
     events = []
 
@@ -304,13 +304,13 @@ async def test_agent_clarification_branch(monkeypatch):
 @pytest.mark.asyncio
 async def test_agent_clarification_round_limit(monkeypatch):
     """连续第二轮澄清 → 不再追问,直接回答。"""
-    from agents.manager import IntentType
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType
+    from llm_chat_skill.core.runtime.agent import Agent
 
     monkeypatch.setattr(
-        "core.runtime.agent_base.get_llm_client", lambda: _PlanLLM("{}")
+        "llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: _PlanLLM("{}")
     )
-    from infra import llm as llm_mod
+    from llm_chat_skill.infra import llm as llm_mod
     llm_mod._llm_client = None
 
     agent = Agent(persist_session=False)
@@ -318,10 +318,10 @@ async def test_agent_clarification_round_limit(monkeypatch):
     agent.context.metadata["clarify_round"] = 1
 
     monkeypatch.setattr(
-        "core.intents.clarifier.get_clarifier",
+        "llm_chat_skill.core.intents.clarifier.get_clarifier",
         lambda: L3Clarifier(max_rounds=1),
     )
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: _PlanLLM("{}"))
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: _PlanLLM("{}"))
 
     events = []
 
@@ -338,13 +338,13 @@ async def test_agent_clarification_round_limit(monkeypatch):
 @pytest.mark.asyncio
 async def test_agent_normal_turn_resets_clarify_round(monkeypatch):
     """正常推进的轮次 → 澄清计数归零。"""
-    from agents.manager import IntentType
-    from core.runtime.agent import Agent
+    from llm_chat_skill.agents.manager import IntentType
+    from llm_chat_skill.core.runtime.agent import Agent
 
     monkeypatch.setattr(
-        "core.runtime.agent_base.get_llm_client", lambda: _PlanLLM("{}")
+        "llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: _PlanLLM("{}")
     )
-    from infra import llm as llm_mod
+    from llm_chat_skill.infra import llm as llm_mod
     llm_mod._llm_client = None
 
     agent = Agent(persist_session=False)
@@ -363,7 +363,7 @@ async def test_agent_normal_turn_resets_clarify_round(monkeypatch):
 
 def _fake_plan(intent):
     """造一个 plan() 替身。"""
-    from agents.manager import PlanResult
+    from llm_chat_skill.agents.manager import PlanResult
 
     async def _plan(
         user_input, context=None, session_id="", profile_block="", **kw
@@ -395,9 +395,9 @@ async def test_ws_clarification_event(monkeypatch):
     """意图不明 → WebSocket 上收到 clarification_request 事件。"""
     from unittest.mock import MagicMock
 
-    from api.websocket import dispatcher
-    from core.runtime.session import sessions
-    from api import websocket as wsh
+    from llm_chat_skill.api.websocket import dispatcher
+    from llm_chat_skill.core.runtime.session import sessions
+    from llm_chat_skill.api import websocket as wsh
 
     conn_id = "test-clarify-cid"
 
@@ -430,8 +430,8 @@ async def test_ws_clarification_event(monkeypatch):
             async for c in self._stream(messages):
                 yield c
 
-    import infra.llm as llm_mod
-    import core.runtime.agent_base as cab
+    import llm_chat_skill.infra.llm as llm_mod
+    import llm_chat_skill.core.runtime.agent_base as cab
     stub = _StubLLM()  # 共享同一个实例:第 1 次调用是 L1,第 2 次是澄清
     llm_mod._llm_client = None
     # 必须记住原函数并在 finally 里还原 ——

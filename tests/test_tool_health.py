@@ -18,7 +18,7 @@
 
 import pytest
 
-from core.policy import tool_health as th
+from llm_chat_skill.core.policy import tool_health as th
 
 
 @pytest.fixture
@@ -157,7 +157,7 @@ def test_unknown_tool_counts_as_gap_not_health(monkeypatch, store, tmp_path):
 
     否则健康度里会混进一堆幽灵工具。
     """
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.hub import ToolHub
 
     monkeypatch.setattr(th, "_store", store)
     hub = ToolHub()
@@ -172,8 +172,8 @@ def test_unknown_tool_counts_as_gap_not_health(monkeypatch, store, tmp_path):
 
 def test_call_tool_records_health(monkeypatch, store):
     """正常工具的每次调用都要进流水。"""
-    from tools.base import Tool, ToolResult, ToolSchema
-    from tools.hub import ToolHub
+    from llm_chat_skill.tools.base import Tool, ToolResult, ToolSchema
+    from llm_chat_skill.tools.hub import ToolHub
 
     monkeypatch.setattr(th, "_store", store)
 

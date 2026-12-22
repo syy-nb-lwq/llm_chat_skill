@@ -35,7 +35,7 @@ def auth_roots(tmp_path, monkeypatch):
         "# 计划\n正文", encoding="utf-8"
     )
 
-    import core.policy.path_resolver as pr
+    import llm_chat_skill.core.policy.path_resolver as pr
 
     monkeypatch.setattr(pr, "authorized_roots", lambda: [root])
     return root
@@ -46,7 +46,7 @@ def test_resolve_prefixed_path_is_root_relative(auth_roots):
 
     这就是实机那一行的原样输入：模型以为相对的是"上一级"，其实根就在那。
     """
-    from core.policy.path_resolver import resolve_input
+    from llm_chat_skill.core.policy.path_resolver import resolve_input
 
     res = resolve_input("llm_chat_workspace/workspace/agent_engineering/docs/PLAN.md")
     assert res.ok, res.tried
@@ -54,7 +54,7 @@ def test_resolve_prefixed_path_is_root_relative(auth_roots):
 
 
 def test_resolve_absolute_untouched(auth_roots):
-    from core.policy.path_resolver import resolve_input
+    from llm_chat_skill.core.policy.path_resolver import resolve_input
 
     target = auth_roots / "workspace" / "agent_engineering" / "docs" / "PLAN.md"
     assert resolve_input(str(target)).path == target
@@ -62,7 +62,7 @@ def test_resolve_absolute_untouched(auth_roots):
 
 def test_explain_lists_every_tried_location(auth_roots):
     """找不到时必须说"我试过哪些位置"，否则模型只能猜。"""
-    from core.policy.path_resolver import resolve_input
+    from llm_chat_skill.core.policy.path_resolver import resolve_input
 
     res = resolve_input("llm_chat_workspace/workspace/nope.md")
     assert not res.ok
@@ -74,7 +74,7 @@ def test_explain_lists_every_tried_location(auth_roots):
 
 def test_resolve_target_picks_root_for_missing_file(auth_roots):
     """写一个**还不存在**的文件时，也要落到授权根里，不能落进仓库根。"""
-    from core.policy.path_resolver import resolve_target
+    from llm_chat_skill.core.policy.path_resolver import resolve_target
 
     target = resolve_target("llm_chat_workspace/workspace/agent_engineering/new.md")
     assert target == auth_roots / "workspace" / "agent_engineering" / "new.md"
@@ -83,7 +83,7 @@ def test_resolve_target_picks_root_for_missing_file(auth_roots):
 
 def test_prepare_path_params_rewrites_and_notes(auth_roots):
     """MCP 服务器按自己的 cwd 解释相对路径 —— 我们必须先换成绝对路径。"""
-    from tools.sources.mcp_source import prepare_path_params
+    from llm_chat_skill.tools.sources.mcp_source import prepare_path_params
 
     params, notes = prepare_path_params(
         "read_text_file",
@@ -95,7 +95,7 @@ def test_prepare_path_params_rewrites_and_notes(auth_roots):
 
 
 def test_prepare_path_params_keeps_unknown_and_explains(auth_roots):
-    from tools.sources.mcp_source import prepare_path_params
+    from llm_chat_skill.tools.sources.mcp_source import prepare_path_params
 
     params, notes = prepare_path_params("read_text_file", {"path": "a/b/c.md"})
     assert params["path"] == "a/b/c.md"        # 没命中就原样交给服务器
@@ -103,7 +103,7 @@ def test_prepare_path_params_keeps_unknown_and_explains(auth_roots):
 
 
 def test_prepare_path_params_leaves_non_path_args():
-    from tools.sources.mcp_source import prepare_path_params
+    from llm_chat_skill.tools.sources.mcp_source import prepare_path_params
 
     params, notes = prepare_path_params("read_text_file", {"path": "x", "head": 10})
     assert params["head"] == 10
@@ -113,7 +113,7 @@ def test_prepare_path_params_leaves_non_path_args():
 @pytest.mark.asyncio
 async def test_read_document_relative_under_authorized_root(auth_roots):
     """实机失败的那一行，现在要能读出来。"""
-    from tools.document import ReadDocumentTool
+    from llm_chat_skill.tools.document import ReadDocumentTool
 
     r = await ReadDocumentTool().execute(
         path="llm_chat_workspace/workspace/agent_engineering/docs/PLAN.md"
@@ -124,7 +124,7 @@ async def test_read_document_relative_under_authorized_root(auth_roots):
 
 @pytest.mark.asyncio
 async def test_read_document_missing_reports_tried(auth_roots):
-    from tools.document import ReadDocumentTool
+    from llm_chat_skill.tools.document import ReadDocumentTool
 
     r = await ReadDocumentTool().execute(path="docs/没有这个.md")
     assert not r.success
@@ -143,7 +143,7 @@ async def test_read_document_missing_reports_tried(auth_roots):
     "这些文件删掉了",
 ])
 def test_state_claim_detected(text):
-    from agents.intents import looks_like_state_claim
+    from llm_chat_skill.agents.intents import looks_like_state_claim
 
     assert looks_like_state_claim(text) is True
 
@@ -157,15 +157,15 @@ def test_state_claim_detected(text):
 ])
 def test_state_claim_not_fooled_by_imperatives(text):
     """「帮我完成」是派活，不是断言 —— 不能因此多跑一轮核实。"""
-    from agents.intents import looks_like_state_claim
+    from llm_chat_skill.agents.intents import looks_like_state_claim
 
     assert looks_like_state_claim(text) is False
 
 
 def _bare_manager():
     """只装 `_ensure_verified` 需要的东西，不构造 5 个 store。"""
-    from agents.manager import ManagerAgent
-    from infra.logger import get_logger
+    from llm_chat_skill.agents.manager import ManagerAgent
+    from llm_chat_skill.infra.logger import get_logger
 
     mgr = object.__new__(ManagerAgent)
     mgr.logger = get_logger()
@@ -173,7 +173,7 @@ def _bare_manager():
 
 
 def _plan(tasks=None):
-    from agents.manager_types import IntentType, PlanResult
+    from llm_chat_skill.agents.manager_types import IntentType, PlanResult
 
     return PlanResult(
         intent=IntentType.TASK,
@@ -268,7 +268,7 @@ async def test_chitchat_with_verify_task_is_not_short_circuited():
     """
     import inspect
 
-    from core.runtime import agent_intents
+    from llm_chat_skill.core.runtime import agent_intents
 
     src = inspect.getsource(agent_intents)
     assert "IntentType.CHITCHAT and not plan.tool_tasks" in src
@@ -280,7 +280,7 @@ async def test_chitchat_with_verify_task_is_not_short_circuited():
 
 def test_signature_same_file_across_tools():
     """`read_file` 和 `read_text_file` 读同一个文件是**同一件事**。"""
-    from core.runtime.goal_runner import action_signature
+    from llm_chat_skill.core.runtime.goal_runner import action_signature
 
     a = action_signature([{"type": "read_file", "params": {"path": "D:/p/a.md"}}])
     b = action_signature([{"type": "read_text_file", "params": {"path": "d:\\p\\a.md"}}])
@@ -288,7 +288,7 @@ def test_signature_same_file_across_tools():
 
 
 def test_signature_different_files_differ():
-    from core.runtime.goal_runner import action_signature
+    from llm_chat_skill.core.runtime.goal_runner import action_signature
 
     a = action_signature([{"type": "read_file", "params": {"path": "a.md"}}])
     b = action_signature([{"type": "read_file", "params": {"path": "b.md"}}])
@@ -297,7 +297,7 @@ def test_signature_different_files_differ():
 
 def test_signature_write_tools_keep_identity():
     """写脚本和写文件不是一回事，不能被归到同一族。"""
-    from core.runtime.goal_runner import action_signature
+    from llm_chat_skill.core.runtime.goal_runner import action_signature
 
     a = action_signature([{"type": "write_script", "params": {"name": "x.py"}}])
     b = action_signature([{"type": "write_file", "params": {"path": "x.py"}}])
@@ -323,7 +323,7 @@ class _Res:
 @pytest.mark.asyncio
 async def test_same_action_same_result_stops_early():
     """动作一样、拿到的东西也一样 → 再跑也不会更接近目标。"""
-    from core.runtime.goal_runner import STOP_NO_PROGRESS, run_goal_loop
+    from llm_chat_skill.core.runtime.goal_runner import STOP_NO_PROGRESS, run_goal_loop
 
     async def execute(plan):
         return {"t1": _Res(data={"same": 1})}
@@ -346,7 +346,7 @@ async def test_same_action_same_result_stops_early():
 @pytest.mark.asyncio
 async def test_same_action_new_result_continues():
     """同样的动作拿到**新东西**是合法多轮进展，不能提前停。"""
-    from core.runtime.goal_runner import run_goal_loop
+    from llm_chat_skill.core.runtime.goal_runner import run_goal_loop
 
     seq = {"n": 0}
 
@@ -376,7 +376,7 @@ async def test_same_action_new_result_continues():
 @pytest.mark.asyncio
 async def test_read_only_streak_note_reaches_replan():
     """连续只读时，重规划必须收到"这一轮必须写点什么"的约束。"""
-    from core.runtime.goal_runner import run_goal_loop
+    from llm_chat_skill.core.runtime.goal_runner import run_goal_loop
 
     priors: List[str] = []
 
@@ -407,7 +407,7 @@ async def test_read_only_streak_note_reaches_replan():
 
 @pytest.mark.asyncio
 async def test_write_round_does_not_trigger_stall_note():
-    from core.runtime.goal_runner import run_goal_loop
+    from llm_chat_skill.core.runtime.goal_runner import run_goal_loop
 
     priors: List[str] = []
 
@@ -435,7 +435,7 @@ async def test_write_round_does_not_trigger_stall_note():
 # ============================================================
 
 def _critic_context(successes: List[bool], skill: str = ""):
-    from core.runtime.critic import ExecutionContext, TaskExecutionSummary
+    from llm_chat_skill.core.runtime.critic import ExecutionContext, TaskExecutionSummary
 
     tasks = [
         TaskExecutionSummary(task_id=f"t{i}", tool="read_file", success=ok,
@@ -457,7 +457,7 @@ def _critic_context(successes: List[bool], skill: str = ""):
 
 def test_extract_updates_rejects_advice_only_suggestion():
     """`recommendations` 是自然语言建议，不是可应用字段。"""
-    from core.runtime.critic import ExecutionCritic
+    from llm_chat_skill.core.runtime.critic import ExecutionCritic
 
     assert ExecutionCritic._extract_updates(
         {"type": "improve_skill", "target_skill": "", "recommendations": ["检查参数"]}
@@ -468,7 +468,7 @@ def test_extract_updates_rejects_advice_only_suggestion():
 @pytest.mark.asyncio
 async def test_advice_only_suggestion_creates_no_patch(tmp_path, monkeypatch):
     """实机那 9 条空补丁：只有建议、没有可应用字段 → 不该落库。"""
-    from core.runtime.critic import ExecutionCritic
+    from llm_chat_skill.core.runtime.critic import ExecutionCritic
 
     critic = ExecutionCritic()
     added: List[Any] = []
@@ -485,7 +485,7 @@ async def test_advice_only_suggestion_creates_no_patch(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_applicable_suggestion_but_no_skill_creates_no_patch(monkeypatch):
-    from core.runtime.critic import ExecutionCritic
+    from llm_chat_skill.core.runtime.critic import ExecutionCritic
 
     critic = ExecutionCritic()
     added: List[Any] = []
@@ -506,7 +506,7 @@ async def test_applicable_suggestion_but_no_skill_creates_no_patch(monkeypatch):
 @pytest.mark.asyncio
 async def test_partial_failure_does_not_pollute_failure_ledger(monkeypatch):
     """rate=0.93（14 个工具错 1 个）不该记成整轮失败。"""
-    from core.runtime.critic import ExecutionCritic
+    from llm_chat_skill.core.runtime.critic import ExecutionCritic
 
     critic = ExecutionCritic()
     recorded: List[dict] = []
@@ -521,7 +521,7 @@ async def test_partial_failure_does_not_pollute_failure_ledger(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_half_failure_still_recorded(monkeypatch):
-    from core.runtime.critic import ExecutionCritic
+    from llm_chat_skill.core.runtime.critic import ExecutionCritic
 
     critic = ExecutionCritic()
     recorded: List[dict] = []
@@ -539,8 +539,8 @@ def test_profile_block_is_framed_as_history_not_current_task():
     实机：画像里有"横屏短剧 / 90 秒单集"，用户在代码工程里说了一句"场景"，
     agent 立刻接到"剧本 / 分镜"。
     """
-    from core.memory.memory_db import PROFILE_MEMORY_TYPES, MemoryEntry
-    from core.memory.semantic_memory import SemanticMemoryStore
+    from llm_chat_skill.core.memory.memory_db import PROFILE_MEMORY_TYPES, MemoryEntry
+    from llm_chat_skill.core.memory.semantic_memory import SemanticMemoryStore
 
     entry = MemoryEntry(
         id="m1", type="fact", content="用户是做横屏短剧的，单集约 90 秒",
@@ -563,7 +563,7 @@ def test_profile_block_is_framed_as_history_not_current_task():
 
 def test_recent_brief_accepts_objects_and_dicts():
     """实机这里报 `'SessionMessage' object has no attribute 'get'`。"""
-    from api.routes.memories import _recent_brief
+    from llm_chat_skill.api.routes.memories import _recent_brief
 
     @dataclass
     class Msg:
@@ -578,7 +578,7 @@ def test_recent_brief_accepts_objects_and_dicts():
 
 
 def test_recent_brief_truncates_and_skips_none():
-    from api.routes.memories import _recent_brief
+    from llm_chat_skill.api.routes.memories import _recent_brief
 
     @dataclass
     class Msg:
@@ -616,8 +616,8 @@ class _FakeStore:
 
 
 def _planner(store):
-    from agents.manager_planning import ManagerPlanningMixin
-    from infra.logger import get_logger
+    from llm_chat_skill.agents.manager_planning import ManagerPlanningMixin
+    from llm_chat_skill.infra.logger import get_logger
 
     obj = object.__new__(ManagerPlanningMixin)
     obj.skill_store = store

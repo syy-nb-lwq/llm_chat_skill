@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from infra.llm import LLMClient
+from llm_chat_skill.infra.llm import LLMClient
 
 
 # ===== Mock LLM =====
@@ -41,10 +41,10 @@ def _patch_llm(monkeypatch, scripted):
     fake = FakeLLM(scripted)
     # BaseAgent.__init__ 里 `from infra.llm import get_llm_client`,
     # 该名字绑定在 core.agent_base 模块里。要同时 patch 两边。
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: fake)
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: fake)
     # 清掉可能已经缓存的实例
-    from infra import llm as _llm_mod
+    from llm_chat_skill.infra import llm as _llm_mod
     _llm_mod._llm_client = None
     return fake
 
@@ -68,7 +68,7 @@ async def test_manager_plan_parses_valid_json(monkeypatch):
     # L1 判别 → L2 规划(两次 LLM 调用)
     _patch_llm(monkeypatch, [_l1_response("task", 0.95), valid])
 
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
     m = ManagerAgent()
     # 使用更长的输入避免被闲聊检测拦截
     plan = await m.plan("帮我查一下厦门今天的天气")
@@ -87,7 +87,7 @@ async def test_manager_chitchat_has_no_tool_tasks(stub_intent):
     (以前这里靠 L0 关键词拦截 "hi";规则已删,
     现在意图由 L1 判——测试就 stub L1。)
     """
-    from agents.manager import ManagerAgent, IntentType
+    from llm_chat_skill.agents.manager import ManagerAgent, IntentType
 
     stub_intent("chitchat")
     plan = await ManagerAgent().plan("hi")
@@ -98,8 +98,8 @@ async def test_manager_chitchat_has_no_tool_tasks(stub_intent):
 @pytest.mark.asyncio
 async def test_manager_l1_unavailable_degrades_without_tools(monkeypatch):
     """L1 叫不通 → 不能崩,也不能瞎填工具。"""
-    from agents import manager as mgr_mod
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents import manager as mgr_mod
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     async def _none(self, user_input, context=None):
         return None
@@ -115,7 +115,7 @@ async def test_manager_l1_unavailable_degrades_without_tools(monkeypatch):
 @pytest.mark.asyncio
 async def test_orchestrator_stream(monkeypatch):
     _patch_llm(monkeypatch, ["ok"])
-    from agents.orchestrator import OrchestratorAgent
+    from llm_chat_skill.agents.orchestrator import OrchestratorAgent
     o = OrchestratorAgent()
     chunks = []
     async for c in o.stream("hello", {}, None):
@@ -127,7 +127,7 @@ async def test_orchestrator_stream(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_trainer_heuristic_no_trigger():
-    from agents.skill_trainer import SkillTrainer
+    from llm_chat_skill.agents.skill_trainer import SkillTrainer
     t = SkillTrainer()
     ok, conf, reason = await t.detect("查厦门天气")
     assert ok is False
@@ -135,7 +135,7 @@ async def test_trainer_heuristic_no_trigger():
 
 @pytest.mark.asyncio
 async def test_trainer_extract_returns_skill(monkeypatch, tmp_path):
-    from skills.manager import reset_skill_store
+    from llm_chat_skill.skills.manager import reset_skill_store
     reset_skill_store()
 
     extract = json.dumps({
@@ -152,10 +152,10 @@ async def test_trainer_extract_returns_skill(monkeypatch, tmp_path):
     ])
 
     # 把 user 目录指到 tmp_path
-    import skills.manager as mgr
+    import llm_chat_skill.skills.manager as mgr
     mgr._store = mgr.SkillStore(str(tmp_path / "skills"))
 
-    from agents.skill_trainer import SkillTrainer
+    from llm_chat_skill.agents.skill_trainer import SkillTrainer
     t = SkillTrainer()
     t.skill_store = mgr.get_skill_store(str(tmp_path / "skills"))
 
@@ -194,13 +194,13 @@ async def test_manager_plan_passes_context_to_llm(monkeypatch):
             async for c in self._stream(messages):
                 yield c
 
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: CapturingLLM())
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: CapturingLLM())
-    from infra import llm as _l
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: CapturingLLM())
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: CapturingLLM())
+    from llm_chat_skill.infra import llm as _l
     _l._llm_client = None
 
-    from agents.manager import ManagerAgent
-    from core.runtime.context import Context
+    from llm_chat_skill.agents.manager import ManagerAgent
+    from llm_chat_skill.core.runtime.context import Context
 
     ctx = Context()
     ctx.add_user_message("第一句:我打算明天去厦门玩")
@@ -248,12 +248,12 @@ async def test_manager_plan_without_context_keeps_old_behavior(monkeypatch):
             async for c in self._stream(messages):
                 yield c
 
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: CapturingLLM())
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: CapturingLLM())
-    from infra import llm as _l
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: CapturingLLM())
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: CapturingLLM())
+    from llm_chat_skill.infra import llm as _l
     _l._llm_client = None
 
-    from agents.manager import ManagerAgent
+    from llm_chat_skill.agents.manager import ManagerAgent
 
     m = ManagerAgent()
     await m.plan("查一下厦门明天的天气")
@@ -273,7 +273,7 @@ async def test_manager_plan_without_context_keeps_old_behavior(monkeypatch):
 async def test_agent_handle_async_on_event_preserves_order(monkeypatch, stub_intent):
     """异步 on_event 时,事件必须按 emit 顺序完成(不依赖 create_task 调度顺序)。"""
     import asyncio
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     # 准备 LLM 剧本
     plan_json = json.dumps({"intent": "hi", "selected_skill": "", "tool_tasks": []}, ensure_ascii=False)
@@ -304,8 +304,8 @@ async def test_agent_handle_async_on_event_preserves_order(monkeypatch, stub_int
 @pytest.mark.asyncio
 async def test_agent_handle_drains_pending_async_on_exception(monkeypatch, stub_intent):
     """handle 异常时,pending 的异步 emit 也要被 drain(不能泄漏)"""
-    from core.runtime.agent import Agent
-    from infra.llm import LLMClient
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.infra.llm import LLMClient
 
     # 走直答路径
     stub_intent("chitchat")   # 意图由 L1 判;走直答就 stub L1
@@ -326,9 +326,9 @@ async def test_agent_handle_drains_pending_async_on_exception(monkeypatch, stub_
             async for c in self._stream(messages):
                 yield c
 
-    monkeypatch.setattr("infra.llm.get_llm_client", lambda: BoomLLM())
-    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: BoomLLM())
-    from infra import llm as _l
+    monkeypatch.setattr("llm_chat_skill.infra.llm.get_llm_client", lambda: BoomLLM())
+    monkeypatch.setattr("llm_chat_skill.core.runtime.agent_base.get_llm_client", lambda: BoomLLM())
+    from llm_chat_skill.infra import llm as _l
     _l._llm_client = None
 
     a = Agent(session_id="t")
@@ -346,7 +346,7 @@ async def test_agent_handle_drains_pending_async_on_exception(monkeypatch, stub_
 
 
 def test_agent_chat_sync_wrapper(monkeypatch):
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     async def fake_handle(self, user_input, on_event=None):
         return f"echo:{user_input}"
@@ -358,7 +358,7 @@ def test_agent_chat_sync_wrapper(monkeypatch):
 
 def test_agent_chat_sync_runs_real_handle(monkeypatch):
     """chat() 必须真正驱动异步主链路(CLI / Streamlit 入口可用)。"""
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     _patch_llm(monkeypatch, ["你好呀"])  # 闲聊路径:orchestrator 直接流式输出
 
@@ -373,7 +373,7 @@ def test_agent_chat_sync_runs_real_handle(monkeypatch):
 
 def test_agent_chat_sync_reuses_event_loop(monkeypatch):
     """多次同步调用必须复用同一个 event loop(否则 httpx 客户端会失效)。"""
-    from core.runtime.agent import Agent
+    from llm_chat_skill.core.runtime.agent import Agent
 
     _patch_llm(monkeypatch, ["a", "b", "c"])
 
@@ -381,6 +381,6 @@ def test_agent_chat_sync_reuses_event_loop(monkeypatch):
     agent.chat("你好")
     agent.chat("你好")
 
-    from core.runtime.agent import _get_sync_loop
+    from llm_chat_skill.core.runtime.agent import _get_sync_loop
 
     assert not _get_sync_loop().is_closed()

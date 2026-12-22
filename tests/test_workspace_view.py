@@ -20,7 +20,7 @@ import time
 
 import pytest
 
-import core.policy.workspace_view as wv
+import llm_chat_skill.core.policy.workspace_view as wv
 
 
 @pytest.fixture

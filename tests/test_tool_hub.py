@@ -1,10 +1,10 @@
 """ToolHub 多源工具管理测试"""
 import pytest
 
-from tools.base import Tool, ToolResult, ToolSchema, ToolParam
-from tools.hub import ToolInfo, get_tool_hub, reset_tool_hub
-from tools.sources.base import SourceType, ToolSource
-from tools.sources.python_source import PythonSource, create_python_source
+from llm_chat_skill.tools.base import Tool, ToolResult, ToolSchema, ToolParam
+from llm_chat_skill.tools.hub import ToolInfo, get_tool_hub, reset_tool_hub
+from llm_chat_skill.tools.sources.base import SourceType, ToolSource
+from llm_chat_skill.tools.sources.python_source import PythonSource, create_python_source
 
 
 @pytest.fixture(autouse=True)

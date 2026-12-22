@@ -5,17 +5,17 @@ from unittest.mock import patch
 
 import pytest
 
-from core.memory.memory import (
+from llm_chat_skill.core.memory.memory import (
     MemoryStore,
     SkillPatch,
 )
-from core.runtime.critic import (
+from llm_chat_skill.core.runtime.critic import (
     ExecutionCritic,
     ExecutionContext,
     TaskExecutionSummary,
     build_execution_context,
 )
-from infra.config import get_self_evolution_enabled
+from llm_chat_skill.infra.config import get_self_evolution_enabled
 
 
 # ---- 临时目录 fixture ----
@@ -29,7 +29,7 @@ def temp_mem_dir():
 @pytest.fixture
 def mem_store(temp_mem_dir):
     # Mock config.feature flag to avoid loading real .env
-    with patch("core.memory.memory.get_self_evolution_enabled", return_value=True):
+    with patch("llm_chat_skill.core.memory.memory.get_self_evolution_enabled", return_value=True):
         store = MemoryStore(base_path=temp_mem_dir)
         yield store
 
@@ -194,8 +194,8 @@ def test_capacity_enforce(mem_store):
 @pytest.mark.asyncio
 async def test_critic_disabled(temp_mem_dir):
     """feature flag 关闭时直接返回"""
-    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=False):
-        with patch("core.memory.memory.get_self_evolution_enabled", return_value=False):
+    with patch("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", return_value=False):
+        with patch("llm_chat_skill.core.memory.memory.get_self_evolution_enabled", return_value=False):
             critic = ExecutionCritic(MemoryStore(base_path=temp_mem_dir))
             context = ExecutionContext(
                 trace_id="t001",
@@ -212,7 +212,7 @@ async def test_critic_disabled(temp_mem_dir):
 @pytest.mark.asyncio
 async def test_critic_all_success(mem_store, temp_mem_dir):
     """全部成功时记录成功路径"""
-    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
+    with patch("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         context = ExecutionContext(
             trace_id="critic_001",
@@ -232,7 +232,7 @@ async def test_critic_all_success(mem_store, temp_mem_dir):
 @pytest.mark.asyncio
 async def test_critic_partial_failure(mem_store):
     """部分失败时记录失败"""
-    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
+    with patch("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         context = ExecutionContext(
             trace_id="critic_002",
@@ -254,7 +254,7 @@ async def test_critic_partial_failure(mem_store):
 @pytest.mark.asyncio
 async def test_critic_high_confidence_auto_approve(mem_store):
     """高置信度建议自动生效 - 部分失败场景"""
-    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
+    with patch("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         context = ExecutionContext(
             trace_id="critic_003",
@@ -274,7 +274,7 @@ async def test_critic_high_confidence_auto_approve(mem_store):
 
 
 def test_build_execution_context():
-    from tools.base import ToolResult
+    from llm_chat_skill.tools.base import ToolResult
 
     tool_results = {
         "t1": ToolResult(success=True, data={"city": "厦门"}),
@@ -297,7 +297,7 @@ def test_build_execution_context():
 
 def test_get_self_evolution_enabled_mock():
     """feature flag 加载逻辑测试"""
-    from infra.config import config
+    from llm_chat_skill.infra.config import config
     with patch.object(config, "self_evolution_enabled", True):
         assert get_self_evolution_enabled() is True
     with patch.object(config, "self_evolution_enabled", False):
@@ -309,8 +309,8 @@ def test_get_self_evolution_enabled_mock():
 @pytest.mark.asyncio
 async def test_memory_and_critic_integration(temp_mem_dir):
     """MemoryStore + ExecutionCritic 端到端集成"""
-    with patch("core.memory.memory.get_self_evolution_enabled", return_value=True):
-        with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
+    with patch("llm_chat_skill.core.memory.memory.get_self_evolution_enabled", return_value=True):
+        with patch("llm_chat_skill.core.runtime.critic.get_self_evolution_enabled", return_value=True):
             store = MemoryStore(base_path=temp_mem_dir)
             critic = ExecutionCritic(memory_store=store)
 

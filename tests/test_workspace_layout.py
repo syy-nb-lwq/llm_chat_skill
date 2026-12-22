@@ -14,7 +14,7 @@ workspace/"，但当时没有任何代码 mkdir 它，所以没人发现。一�
 """
 import pytest
 
-from core.subagents.agentkit.roles import default_roles
+from llm_chat_skill.core.subagents.agentkit.roles import default_roles
 
 
 def _roles():
@@ -63,8 +63,8 @@ def test_workspace_root_is_memory_workspace():
     """
     from pathlib import Path
 
-    from tools.python_exec import _workspace_dir
-    from tools.script_writer import workspace_dir
+    from llm_chat_skill.tools.python_exec import _workspace_dir
+    from llm_chat_skill.tools.script_writer import workspace_dir
 
     pe_root = Path(_workspace_dir()).resolve()
     sw_root = Path(workspace_dir()).resolve()
