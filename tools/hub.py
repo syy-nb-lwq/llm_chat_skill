@@ -10,7 +10,6 @@ from tools.sources.base import SourceType, ToolSource, ToolSourceBase
 from core.events import EV_TOOL_CALL, EV_TOOL_RESULT
 from tools.validation import validate_params
 from core.exception_policy import downgrade
-from tools.builtin import ensure_builtin_tools
 
 
 @dataclass
@@ -486,6 +485,21 @@ class ToolHub:
 _hub: Optional[ToolHub] = None
 _builtin_tools_added = False
 
+#: 新建 hub 时要做的一次性初始化（目前只有 `tools.builtin.ensure_builtin_tools`）。
+#:
+#: 为什么用回调注册而不是直接 import：`tools/builtin.py` 在函数体内按需 import
+#: 了会反过来 import hub 的模块（`tools.meta_tools` / `tools.subagent_tool` /
+#: `core.subagents`），如果 hub 顶层再 import builtin，两边就互相缠绕成循环依赖。
+#: 改成 builtin 在导入时把自己登记到这里（依赖方向单向 builtin → hub），
+#: `get_tool_hub()` 照样会自动带上内置工具。
+_bootstraps: List[Callable[[ToolHub], bool]] = []
+
+
+def register_hub_bootstrap(fn: Callable[[ToolHub], bool]) -> None:
+    """登记一个"新建 hub 时调用"的初始化函数（幂等）。"""
+    if fn not in _bootstraps:
+        _bootstraps.append(fn)
+
 
 def get_tool_hub() -> ToolHub:
     global _hub, _builtin_tools_added
@@ -495,9 +509,12 @@ def get_tool_hub() -> ToolHub:
     # 注意：这里不能再要求 `not _hub._initialized` ——
     # connect_all() 会先把 _initialized 置 True；一旦首次注册的 import 失败，
     # 后面 code_exec / 元工具 / 视频 / 子智能体这一整段就永久注册不上。
-    if not _builtin_tools_added:
-        # 内置工具注册逻辑在 `tools/builtin.py`（A4 结构拆分）。
-        _builtin_tools_added = ensure_builtin_tools(_hub)
+    if not _builtin_tools_added and _bootstraps:
+        # 内置工具注册逻辑在 `tools/builtin.py`（A4 结构拆分），导入时已登记到 _bootstraps。
+        ok = True
+        for fn in _bootstraps:
+            ok = bool(fn(_hub)) and ok
+        _builtin_tools_added = ok
     return _hub
 
 

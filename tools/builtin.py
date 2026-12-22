@@ -12,8 +12,9 @@
 from typing import TYPE_CHECKING
 
 from core.exception_policy import downgrade
+from tools.hub import register_hub_bootstrap
 
-if TYPE_CHECKING:  # pragma: no cover - 仅类型检查，避免与 tools.hub 循环 import
+if TYPE_CHECKING:  # pragma: no cover - 仅类型检查
     from tools.hub import ToolHub
 
 
@@ -150,3 +151,8 @@ def ensure_builtin_tools(hub: "ToolHub") -> bool:
         downgrade(exc, where='tools/builtin.py')
 
     return ok
+
+
+# 导入即登记：`tools.hub.get_tool_hub()` 新建 hub 时会回调这里（见 tools/hub.py）。
+# 依赖方向固定为 builtin → hub —— hub 不再 import builtin，循环由此断开。
+register_hub_bootstrap(ensure_builtin_tools)
