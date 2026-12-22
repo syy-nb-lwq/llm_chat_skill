@@ -1,4 +1,4 @@
-"""异常降级策略 —— 让"有意吞掉"变成"留痕的降级"。
+"""异常降级策略 —— 实现已下沉到 `infra.errors`，此处保留文档与门面。
 
 ## 三类异常（ARCHITECTURE.md §8.6）
 
@@ -26,23 +26,6 @@ debug 是两者的平衡：默认不吵，排查时能打开。
 """
 from __future__ import annotations
 
-import logging
+from infra.errors import downgrade
 
-_logger = logging.getLogger("skill_agent.degraded")
-
-
-def downgrade(exc: BaseException, *, where: str = "", detail: str = "") -> None:
-    """记录一次"有意降级"。
-
-    Args:
-        exc: 被吞掉的异常
-        where: 降级点，惯例是 `模块::函数`
-        detail: 可选的业务上下文（比如"画像读取失败，使用空串"）
-    """
-    _logger.debug(
-        "[降级] %s: %s: %s%s",
-        where or "unknown",
-        type(exc).__name__,
-        exc,
-        f" | {detail}" if detail else "",
-    )
+__all__ = ["downgrade"]

@@ -1079,6 +1079,16 @@ git commit -m "refactor(arch): downgrade 下沉 infra.errors，清掉 infra→co
 
 - [ ] **Step 1: 统计并记录结论**（写下结论与理由，如决定不做就此关闭本任务）。
 
+**结论（2026-12-22 实测）：本期不做，关闭本任务。**
+
+- `get_*_store()` / `get_memory_db()` / `get_semantic_memory()` / `get_ledger()` /
+  `get_health_store()` 等 10 个全局 getter 在源码内共 **151 处**调用点（阈值 > 100）；
+  测试侧引用 65 处、其中 19 处是 `monkeypatch`/`patch` 替身。
+- 改成组合根注入需要同时改 151 处调用 + 19 处替身，收益（可测性/可替换性）不确定，
+  风险面覆盖全仓热路径。
+- 后续：若真要改，另起一份详细设计（`docs/superpowers/plans/` 新文件）并分批迁移，
+  不在本次架构重整内实施。
+
 ---
 
 ## Phase 3：`core/` 子包化 + 清除循环依赖

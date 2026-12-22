@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 from infra.config import config
-from core.exception_policy import downgrade
+from infra.errors import downgrade
 
 
 # ===== UTF-8 stdout 包装器 (M0-05) =====
