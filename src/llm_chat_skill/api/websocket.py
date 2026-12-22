@@ -327,7 +327,21 @@ async def dispatcher(subscription, data: Any):
 
 # ===== 注册订阅 =====
 
+#: 是否已经注册过 ALL_TOPICS 订阅。
+#:
+#: `EventNotifier.subscribe` 每调用一次就往同一个 subscriber_id 下**追加**一条
+#: 订阅（不是覆盖）。重复注册 → 同一条 publish 会让 dispatcher 被调用多次 →
+#: 一句 `chat/` 被处理两遍 → 用户问一句收到两份不同的回答（2026-12-22 实测：
+#: 一次 `你好` 在会话里落了两条用户消息、两条回答）。
+#: 所以这里做成幂等：同一进程里只注册一次。
+_handlers_registered = False
+
+
 async def register_handlers():
-    """注册 ALL_TOPICS 订阅 + 统一 dispatcher"""
+    """注册 ALL_TOPICS 订阅 + 统一 dispatcher（幂等：重复调用只生效一次）"""
+    global _handlers_registered
+    if _handlers_registered:
+        return
     await endpoint.subscribe([ALL_TOPICS], dispatcher)
+    _handlers_registered = True
     logger.info("ws_manager", "PubSub dispatcher registered")

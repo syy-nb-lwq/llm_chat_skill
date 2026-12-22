@@ -1,15 +1,17 @@
 """应用启动/关闭编排（组合根）：配置校验、Provider、ToolHub、自演化循环、长期记忆。
 
 HTTP 层（api/app.py）只通过 lifespan 调用这里的 `startup(app)` / `shutdown(app)`。
-原先是 backend/main.py 里的 `@app.on_event("startup"/"shutdown")`；联络 WebSocket
-订阅注册也在这里完成。
+原先是 backend/main.py 里的 `@app.on_event("startup"/"shutdown")`。
+
+**WebSocket 订阅注册不在这里做**：`register_handlers()` 由 api/app.py 的 lifespan
+调用。这里也调一次的话，总共注册两条 ALL_TOPICS 订阅 → 同一个 chat 会被
+dispatcher 处理两遍 → 用户问一句收到两份不同的回答（2026-12-22 实测）。
 """
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
 
-from llm_chat_skill.api.websocket import register_handlers
 from llm_chat_skill.core.runtime.session import sessions
 from llm_chat_skill.infra.config import ConfigError, config
 from llm_chat_skill.infra.logger import get_logger
@@ -47,7 +49,6 @@ async def startup(app):
         raise
 
     sessions.ttl_s = int(config.session_ttl_s)
-    await register_handlers()
 
     from llm_chat_skill.infra.providers.registry import init_providers_from_config
 
