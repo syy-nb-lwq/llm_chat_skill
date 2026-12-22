@@ -40,12 +40,13 @@ import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from core import sqlite_util
 from core.text_match import query_fragments as _query_fragments
 from core.text_match import score_fragments as _score_fragments
 from infra.config import get_self_evolution_enabled
+from infra.db.repos import experience
 from infra.logger import get_logger
 from core.exception_policy import downgrade
 from infra.paths import MEMORY_DIR
@@ -111,34 +112,7 @@ class SkillPatch:
     blocked_reason: str = ""
 
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS experience (
-    id             TEXT PRIMARY KEY,
-    kind           TEXT NOT NULL,
-    payload        TEXT NOT NULL,
-    trace_id       TEXT NOT NULL DEFAULT '',
-    scenario       TEXT NOT NULL DEFAULT '',
-    intent         TEXT NOT NULL DEFAULT '',
-    skill          TEXT NOT NULL DEFAULT '',
-    success_rate   REAL,
-    latency_ms     REAL,
-    user_corrected INTEGER NOT NULL DEFAULT 0,
-    status         TEXT NOT NULL DEFAULT '',
-    confidence     REAL,
-    created_at     TEXT NOT NULL,
-    decided_at     TEXT NOT NULL DEFAULT '',
-    decided_by     TEXT NOT NULL DEFAULT '',
-    batch_id       TEXT NOT NULL DEFAULT '',
-    content_hash   TEXT NOT NULL DEFAULT '',
-    source_path    TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_experience_kind    ON experience(kind);
-CREATE INDEX IF NOT EXISTS idx_experience_created ON experience(kind, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_experience_status  ON experience(kind, status);
-CREATE INDEX IF NOT EXISTS idx_experience_trace   ON experience(trace_id);
-CREATE INDEX IF NOT EXISTS idx_experience_hash    ON experience(content_hash);
-CREATE INDEX IF NOT EXISTS idx_experience_batch   ON experience(batch_id);
-"""
+#: `experience` 表的 DDL 在 infra/db/repos/experience.py（一表一 repo）。
 
 
 def content_hash(payload: Dict[str, Any]) -> str:
@@ -194,13 +168,13 @@ class MemoryStore:
             conn = self._connect()
             try:
                 with conn:
-                    conn.executescript(_SCHEMA)
+                    experience.ensure_schema(conn)
                 self._schema_ready = True
             finally:
                 conn.close()
 
-    def _execute(self, sql: str, params: Iterable[Any] = ()) -> int:
-        """执行一条写语句，返回受影响行数。
+    def _write(self, fn, *args, **kwargs) -> int:
+        """执行一条写在 repo 里的语句，返回受影响行数。
 
         遇到"库被删 / 表不存在"重建一次再重试。
 
@@ -211,34 +185,35 @@ class MemoryStore:
         """
         try:
             self._ensure_schema()
-            return self._execute_once(sql, params)
+            return self._write_once(fn, *args, **kwargs)
         except sqlite3.OperationalError as exc:
             if "no such table" not in str(exc).lower():
                 raise
             self._schema_ready = False
             self._ensure_schema()
-            return self._execute_once(sql, params)
+            return self._write_once(fn, *args, **kwargs)
         except Exception as exc:
             downgrade(exc, where='core/memory.py')
             self._schema_ready = False
             self._ensure_schema()
-            return self._execute_once(sql, params)
+            return self._write_once(fn, *args, **kwargs)
 
-    def _execute_once(self, sql: str, params: Iterable[Any]) -> int:
+    def _write_once(self, fn, *args, **kwargs) -> int:
+        """开连接 → 事务内调 repo 写函数 → 关闭（事务边界在本方法）。"""
         conn = self._connect()
         try:
             with conn:
-                cur = conn.execute(sql, tuple(params))
-                return cur.rowcount or 0
+                return int(fn(conn, *args, **kwargs) or 0)
         finally:
             conn.close()
 
-    def _query(self, sql: str, params: Iterable[Any] = ()) -> List[Tuple[Any, ...]]:
+    def _query(self, fn, *args, **kwargs) -> List[Tuple[Any, ...]]:
+        """调 repo 读函数；失败降级为空列表（原 `_query(sql, params)` 的语义）。"""
         try:
             self._ensure_schema()
             conn = self._connect()
             try:
-                return list(conn.execute(sql, tuple(params)).fetchall())
+                return list(fn(conn, *args, **kwargs) or [])
             finally:
                 conn.close()
         except Exception as exc:
@@ -248,7 +223,7 @@ class MemoryStore:
                 self._ensure_schema()
                 conn = self._connect()
                 try:
-                    return list(conn.execute(sql, tuple(params)).fetchall())
+                    return list(fn(conn, *args, **kwargs) or [])
                 finally:
                     conn.close()
             except Exception as exc2:
@@ -256,14 +231,7 @@ class MemoryStore:
                 return []
 
     def _insert(self, row: Dict[str, Any]) -> None:
-        cols = ", ".join(row)
-        marks = ", ".join("?" for _ in row)
-        updates = ", ".join(f"{k}=excluded.{k}" for k in row if k != "id")
-        self._execute(
-            f"INSERT INTO experience ({cols}) VALUES ({marks}) "
-            f"ON CONFLICT(id) DO UPDATE SET {updates}",
-            row.values(),
-        )
+        self._write(experience.upsert, row)
 
     def _load(self, kind: str, payload: str) -> Optional[Any]:
         """payload JSON → dataclass（坏数据当没有，不抛）。"""
@@ -451,18 +419,12 @@ class MemoryStore:
         top_k: int = 5,
     ) -> List[FailureRecord]:
         """获取最近的失败记录,按时间倒序。"""
-        if scenario:
-            rows = self._query(
-                "SELECT payload FROM experience WHERE kind = ? AND scenario LIKE ? "
-                "ORDER BY created_at DESC LIMIT ?",
-                (KIND_FAILURE, f"%{scenario}%", top_k),
-            )
-        else:
-            rows = self._query(
-                "SELECT payload FROM experience WHERE kind = ? "
-                "ORDER BY created_at DESC LIMIT ?",
-                (KIND_FAILURE, top_k),
-            )
+        rows = self._query(
+            experience.select_recent,
+            KIND_FAILURE,
+            top_k,
+            f"%{scenario}%" if scenario else None,
+        )
         records: List[FailureRecord] = []
         for (payload,) in rows:
             rec = self._load(KIND_FAILURE, payload)
@@ -472,11 +434,7 @@ class MemoryStore:
 
     def get_recent_successes(self, top_k: int = 100) -> List[SuccessRecord]:
         """最近的若干条成功记录，按时间倒序。"""
-        rows = self._query(
-            "SELECT payload FROM experience WHERE kind = ? "
-            "ORDER BY created_at DESC LIMIT ?",
-            (KIND_SUCCESS, top_k),
-        )
+        rows = self._query(experience.select_recent, KIND_SUCCESS, top_k)
         records: List[SuccessRecord] = []
         for (payload,) in rows:
             rec = self._load(KIND_SUCCESS, payload)
@@ -543,11 +501,7 @@ class MemoryStore:
 
     def get_pending_patches(self) -> List[SkillPatch]:
         """获取所有待审阅的改进建议（按 confidence 降序）。"""
-        rows = self._query(
-            "SELECT payload FROM experience WHERE kind = ? AND status = 'pending' "
-            "ORDER BY confidence DESC",
-            (KIND_PATCH,),
-        )
+        rows = self._query(experience.select_pending_patches, KIND_PATCH)
         patches: List[SkillPatch] = []
         for (payload,) in rows:
             rec = self._load(KIND_PATCH, payload)
@@ -557,10 +511,7 @@ class MemoryStore:
 
     def get_patch(self, patch_id: str) -> Optional[SkillPatch]:
         """按 id 取一条补丁（含非 pending 的）。"""
-        rows = self._query(
-            "SELECT payload FROM experience WHERE kind = ? AND id = ?",
-            (KIND_PATCH, patch_id),
-        )
+        rows = self._query(experience.select_payload_by_id, KIND_PATCH, patch_id)
         if not rows:
             return None
         return self._load(KIND_PATCH, rows[0][0])
@@ -613,32 +564,21 @@ class MemoryStore:
 
     def enforce_capacity(self, max_per_month: int = 50, keep_ratio: float = 0.8):
         """每月超过 max_per_month 条时,保留 success_rate 最高的 keep_ratio 部分"""
-        rows = self._query(
-            "SELECT substr(created_at, 1, 7) AS m, count(*) FROM experience "
-            "WHERE kind = ? GROUP BY m",
-            (KIND_FAILURE,),
-        )
+        rows = self._query(experience.select_monthly_counts, KIND_FAILURE)
         for month, count in rows:
             if count <= max_per_month:
                 continue
             keep = int(count * keep_ratio)
             # 先按 success_rate 降序找出要保留的 id，其余删掉。
             keep_rows = self._query(
-                "SELECT id FROM experience WHERE kind = ? "
-                "AND substr(created_at, 1, 7) = ? "
-                "ORDER BY success_rate DESC LIMIT ?",
-                (KIND_FAILURE, month, keep),
+                experience.select_ids_top_success, KIND_FAILURE, month, keep
             )
             keep_ids = {r[0] for r in keep_rows}
-            victims = self._query(
-                "SELECT id FROM experience WHERE kind = ? "
-                "AND substr(created_at, 1, 7) = ?",
-                (KIND_FAILURE, month),
-            )
+            victims = self._query(experience.select_ids_by_month, KIND_FAILURE, month)
             for (vid,) in victims:
                 if vid in keep_ids:
                     continue
-                self._execute("DELETE FROM experience WHERE id = ?", (vid,))
+                self._write(experience.delete_by_id, vid)
                 self.logger.info("MemoryStore", f"容量清理删除: {vid}")
 
     # ---- 统计 ----
@@ -650,9 +590,8 @@ class MemoryStore:
         我们会用纠正信息重评这一轮 —— 这时必须把之前那条成功记录撤掉,
         否则同一轮既算成功又算失败,采纳率就失真了。
         """
-        removed = self._execute(
-            "DELETE FROM experience WHERE kind = ? AND trace_id = ?",
-            (KIND_SUCCESS, trace_id),
+        removed = self._write(
+            experience.delete_by_kind_trace, KIND_SUCCESS, trace_id
         )
         if removed:
             self.logger.info("MemoryStore", f"撤销成功记录: {trace_id}")
@@ -667,17 +606,13 @@ class MemoryStore:
         的系统能拿 100%。采纳率不会。
         """
         rows = self._query(
-            "SELECT kind, count(*) FROM experience WHERE kind IN (?, ?) GROUP BY kind",
-            (KIND_SUCCESS, KIND_FAILURE),
+            experience.select_counts_by_kinds, (KIND_SUCCESS, KIND_FAILURE)
         )
         counts = {kind: n for kind, n in rows}
         successes = counts.get(KIND_SUCCESS, 0)
         failures = counts.get(KIND_FAILURE, 0)
 
-        corrected_rows = self._query(
-            "SELECT count(*) FROM experience WHERE kind = ? AND user_corrected = 1",
-            (KIND_FAILURE,),
-        )
+        corrected_rows = self._query(experience.select_corrected_count, KIND_FAILURE)
         corrected = corrected_rows[0][0] if corrected_rows else 0
 
         evaluated = successes + failures
@@ -692,16 +627,10 @@ class MemoryStore:
 
     def get_stats(self) -> Dict[str, Any]:
         """获取记忆统计"""
-        failures_rows = self._query(
-            "SELECT count(*) FROM experience WHERE kind = ?", (KIND_FAILURE,)
-        )
-        successes_rows = self._query(
-            "SELECT count(*) FROM experience WHERE kind = ?", (KIND_SUCCESS,)
-        )
+        failures_rows = self._query(experience.select_count_by_kind, KIND_FAILURE)
+        successes_rows = self._query(experience.select_count_by_kind, KIND_SUCCESS)
         by_month_rows = self._query(
-            "SELECT substr(created_at, 1, 7) AS m, count(*) FROM experience "
-            "WHERE kind = ? GROUP BY m ORDER BY m",
-            (KIND_FAILURE,),
+            experience.select_monthly_counts, KIND_FAILURE, ordered=True
         )
 
         stats = {
@@ -724,7 +653,7 @@ class MemoryStore:
         counts = {kind: 0 for kind in _ALL_KINDS}
         for kind in _ALL_KINDS:
             (dest / kind).mkdir(parents=True, exist_ok=True)
-        rows = self._query("SELECT id, kind, payload FROM experience")
+        rows = self._query(experience.select_export_rows)
         for rid, kind, payload in rows:
             safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(rid))
             try:
@@ -769,10 +698,7 @@ class MemoryStore:
                     report["scanned"] += 1
                     digest = content_hash(payload)
                     rid = str(payload.get("id") or f"exp-{digest}")
-                    exists = self._query(
-                        "SELECT 1 FROM experience WHERE id = ? OR content_hash = ? LIMIT 1",
-                        (rid, digest),
-                    )
+                    exists = self._query(experience.select_exists, rid, digest)
                     if exists:
                         report["skipped"] += 1
                         continue
@@ -845,7 +771,7 @@ class MemoryStore:
 
     def rollback_batch(self, batch_id: str) -> int:
         """删除某个导入批次写入的记录。"""
-        return self._execute("DELETE FROM experience WHERE batch_id = ?", (batch_id,))
+        return self._write(experience.delete_by_batch, batch_id)
 
 
 def _maybe_float(value: Any) -> Optional[float]:

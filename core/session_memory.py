@@ -33,6 +33,7 @@ from core import sqlite_util
 from core.text_match import query_fragments as _query_fragments
 from core.text_match import score_fragments as _score_fragments
 from core.exception_policy import downgrade
+from infra.db.repos import sessions as sess_repo
 from infra.paths import MEMORY_DIR
 
 
@@ -94,23 +95,7 @@ def _now() -> str:
     return datetime.now().isoformat()
 
 
-#: 会话列表的标题来源：每个会话 `reset_at_seq` 之后的第一条 user 消息。
-#:
-#: 一条 SQL 把所有会话一次取完，**不要按会话循环查** —— 每次 _connect 都是
-#: 一次新连接，会话攒到几百条时打开列表能明显卡住。
-#: 子查询先算出每个会话的最小 seq（只算 reset 之后的），再回表取内容；
-#: `session_messages.seq` 在会话内唯一，所以这个 join 不会一对多。
-_FIRST_USER_MESSAGE_SQL = """
-    SELECT m.session_id AS session_id, m.content AS content
-    FROM session_messages m
-    JOIN (
-        SELECT sm.session_id AS sid, MIN(sm.seq) AS min_seq
-        FROM session_messages sm
-        JOIN sessions s ON s.session_id = sm.session_id
-        WHERE sm.role = 'user' AND sm.seq > s.reset_at_seq
-        GROUP BY sm.session_id
-    ) t ON t.sid = m.session_id AND t.min_seq = m.seq
-"""
+#: 会话列表标题的来源 SQL 在 infra/db/repos/sessions.py::FIRST_USER_MESSAGE_SQL。
 
 #: 标题最多显示的字数。侧栏一行放不下更多，超出部分要能看出被截断了。
 _TITLE_MAX_CHARS = 36
@@ -304,83 +289,40 @@ class SessionMemoryStore:
         if conn is None:
             self._connect()  # 内部会带 conn 递归回来建表
             return
-        cursor = conn.cursor()
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                session_id    TEXT PRIMARY KEY,
-                message_count INTEGER NOT NULL DEFAULT 0,
-                reset_at_seq  INTEGER NOT NULL DEFAULT 0,
-                created_at    TEXT NOT NULL,
-                updated_at    TEXT NOT NULL
-            )
-        """)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS session_messages (
-                id         TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                seq        INTEGER NOT NULL,
-                turn_id    TEXT NOT NULL DEFAULT '',
-                role       TEXT NOT NULL,
-                content    TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
+        # 三张表 + 两个索引（DDL 见 infra/db/repos/sessions.py）
+        sess_repo.ensure_schema(conn)
         # 迁移:老库没有 tool_tasks 列 → 补上(老数据留空)
-        cols = {
-            r[1] for r in cursor.execute("PRAGMA table_info(session_messages)").fetchall()
-        }
+        cols = sess_repo.table_columns(conn, "session_messages")
         if "tool_tasks" not in cols:
             try:
-                cursor.execute(
-                    "ALTER TABLE session_messages "
-                    "ADD COLUMN tool_tasks TEXT NOT NULL DEFAULT ''"
-                )
+                sess_repo.add_tool_tasks_column(conn)
             except sqlite3.Error as exc:
                 self.logger.warning(
                     "SessionMemory", f"迁移 tool_tasks 列失败: {exc}"
                 )
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_sess_msg "
-            "ON session_messages(session_id, seq)"
-        )
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS session_summaries (
-                id               TEXT PRIMARY KEY,
-                session_id       TEXT NOT NULL,
-                cover_until_seq  INTEGER NOT NULL,
-                summary          TEXT NOT NULL,
-                created_at       TEXT NOT NULL
-            )
-        """)
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_sess_summary "
-            "ON session_summaries(session_id, cover_until_seq)"
-        )
         # 迁移：本地单用户化，从历史库移除 user_id / tenant_id 列
-        self._migrate_drop_user_columns(cursor)
+        self._migrate_drop_user_columns(conn)
         conn.commit()
 
     @staticmethod
-    def _migrate_drop_user_columns(cursor) -> None:
+    def _migrate_drop_user_columns(conn) -> None:
         """从三张历史表移除 user_id / tenant_id 列（先删依赖索引）。"""
         for table in ("sessions", "session_messages", "session_summaries"):
             try:
-                cols = {r[1] for r in cursor.execute(
-                    f"PRAGMA table_info({table})"
-                ).fetchall()}
+                cols = sess_repo.table_columns(conn, table)
             except Exception:
                 continue
             if "user_id" not in cols and "tenant_id" not in cols:
                 continue
             if table == "session_messages":
                 try:
-                    cursor.execute("DROP INDEX IF EXISTS idx_sess_msg_user")
+                    sess_repo.drop_index(conn, "idx_sess_msg_user")
                 except Exception as exc:
                     downgrade(exc, where='core/session_memory.py')
             for col in ("user_id", "tenant_id"):
                 if col in cols:
                     try:
-                        cursor.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
+                        sess_repo.drop_column(conn, table, col)
                     except Exception as exc:
                         # 老 SQLite 不支持 DROP COLUMN 时保留，读写仍正常
                         downgrade(exc, where="core/session_memory.py::DROP COLUMN")
@@ -391,15 +333,7 @@ class SessionMemoryStore:
         """登记会话(幂等)。"""
         conn = self._connect()
         try:
-            conn.execute(
-                """
-                INSERT INTO sessions
-                    (session_id, message_count, created_at, updated_at)
-                VALUES (?, 0, ?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
-                """,
-                (session_id, _now(), _now()),
-            )
+            sess_repo.upsert_session(conn, session_id, _now(), _now())
             conn.commit()
         finally:
             conn.close()
@@ -410,11 +344,7 @@ class SessionMemoryStore:
             return False
         conn = self._connect()
         try:
-            row = conn.execute(
-                "SELECT session_id FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            return row is not None
+            return sess_repo.session_exists(conn, session_id)
         finally:
             conn.close()
 
@@ -431,12 +361,10 @@ class SessionMemoryStore:
         """
         conn = self._connect()
         try:
-            rows = [dict(r) for r in conn.execute(
-                "SELECT * FROM sessions ORDER BY updated_at DESC"
-            ).fetchall()]
+            rows = [dict(r) for r in sess_repo.select_sessions(conn)]
             titles = {
                 r["session_id"]: r["content"]
-                for r in conn.execute(_FIRST_USER_MESSAGE_SQL).fetchall()
+                for r in sess_repo.select_first_user_messages(conn)
             }
         finally:
             conn.close()
@@ -453,17 +381,11 @@ class SessionMemoryStore:
         """
         conn = self._connect()
         try:
-            row = conn.execute(
-                "SELECT message_count FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
+            row = sess_repo.select_message_count(conn, session_id)
             if row is None:
                 return 0
             seq = int(row["message_count"])
-            conn.execute(
-                "UPDATE sessions SET reset_at_seq = ?, updated_at = ? WHERE session_id = ?",
-                (seq, _now(), session_id),
-            )
+            sess_repo.update_reset_at_seq(conn, session_id, seq, _now())
             conn.commit()
             return seq
         finally:
@@ -472,10 +394,7 @@ class SessionMemoryStore:
     def get_reset_at_seq(self, session_id: str) -> int:
         conn = self._connect()
         try:
-            row = conn.execute(
-                "SELECT reset_at_seq FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
+            row = sess_repo.select_reset_at_seq(conn, session_id)
             return int(row["reset_at_seq"]) if row else 0
         finally:
             conn.close()
@@ -483,15 +402,11 @@ class SessionMemoryStore:
     def delete_session(self, session_id: str) -> bool:
         conn = self._connect()
         try:
-            cur = conn.execute(
-                "DELETE FROM session_messages WHERE session_id = ?", (session_id,)
-            )
-            conn.execute(
-                "DELETE FROM session_summaries WHERE session_id = ?", (session_id,)
-            )
-            conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            removed = sess_repo.delete_messages_by_session(conn, session_id)
+            sess_repo.delete_summaries_by_session(conn, session_id)
+            sess_repo.delete_session_row(conn, session_id)
             conn.commit()
-            return cur.rowcount > 0
+            return removed > 0
         finally:
             conn.close()
 
@@ -514,40 +429,19 @@ class SessionMemoryStore:
         """
         conn = self._connect()
         try:
-            row = conn.execute(
-                "SELECT message_count FROM sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
+            row = sess_repo.select_message_count(conn, session_id)
             if row is None:
-                conn.execute(
-                    """
-                    INSERT INTO sessions
-                        (session_id, message_count, created_at, updated_at)
-                    VALUES (?, 0, ?, ?)
-                    """,
-                    (session_id, _now(), _now()),
-                )
+                sess_repo.insert_session(conn, session_id, _now(), _now())
                 seq = 0
             else:
                 seq = int(row["message_count"])
             seq += 1
             msg_id = _new_id()
-            conn.execute(
-                """
-                INSERT INTO session_messages
-                    (id, session_id, seq, turn_id,
-                     role, content, tool_tasks, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    msg_id, session_id, seq, turn_id,
-                    role, content or "", _dump_tool_tasks(tool_tasks), _now(),
-                ),
-            )
-            conn.execute(
-                "UPDATE sessions SET message_count = ?, updated_at = ? WHERE session_id = ?",
-                (seq, _now(), session_id),
-            )
+            sess_repo.insert_message(conn, (
+                msg_id, session_id, seq, turn_id,
+                role, content or "", _dump_tool_tasks(tool_tasks), _now(),
+            ))
+            sess_repo.update_message_count(conn, session_id, seq, _now())
             conn.commit()
             return seq
         finally:
@@ -566,13 +460,7 @@ class SessionMemoryStore:
         """
         conn = self._connect()
         try:
-            sql = "SELECT * FROM session_messages WHERE session_id = ? AND seq > ?"
-            params: List[Any] = [session_id, from_seq]
-            sql += " ORDER BY seq ASC"
-            if limit and limit > 0:
-                sql += " LIMIT ?"
-                params.append(limit)
-            rows = conn.execute(sql, params).fetchall()
+            rows = sess_repo.select_messages(conn, session_id, from_seq, limit)
             return [
                 SessionMessage(
                     id=r["id"],
@@ -597,13 +485,7 @@ class SessionMemoryStore:
         """取最近 N 条(按 seq 升序返回)。"""
         conn = self._connect()
         try:
-            sql = "SELECT * FROM session_messages WHERE session_id = ?"
-            params: List[Any] = [session_id]
-            sql += " ORDER BY seq DESC"
-            if limit and limit > 0:
-                sql += " LIMIT ?"
-                params.append(limit)
-            rows = conn.execute(sql, params).fetchall()
+            rows = sess_repo.select_recent_messages(conn, session_id, limit)
             out = [
                 SessionMessage(
                     id=r["id"],
@@ -624,11 +506,7 @@ class SessionMemoryStore:
     def count_messages(self, session_id: str) -> int:
         conn = self._connect()
         try:
-            row = conn.execute(
-                "SELECT COUNT(*) AS c FROM session_messages WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            return int(row["c"])
+            return sess_repo.count_messages(conn, session_id)
         finally:
             conn.close()
 
@@ -644,13 +522,8 @@ class SessionMemoryStore:
         sid = _new_id()
         conn = self._connect()
         try:
-            conn.execute(
-                """
-                INSERT INTO session_summaries
-                    (id, session_id, cover_until_seq, summary, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (sid, session_id, cover_until_seq, summary or "", _now()),
+            sess_repo.insert_summary(
+                conn, (sid, session_id, cover_until_seq, summary or "", _now())
             )
             conn.commit()
             return sid
@@ -660,13 +533,7 @@ class SessionMemoryStore:
     def get_latest_summary(self, session_id: str) -> Optional[SessionSummary]:
         conn = self._connect()
         try:
-            row = conn.execute(
-                """
-                SELECT * FROM session_summaries WHERE session_id = ?
-                ORDER BY cover_until_seq DESC LIMIT 1
-                """,
-                (session_id,),
-            ).fetchone()
+            row = sess_repo.select_latest_summary(conn, session_id)
             if row is None:
                 return None
             return SessionSummary(
@@ -707,11 +574,9 @@ class SessionMemoryStore:
     def get_stats(self) -> Dict[str, Any]:
         conn = self._connect()
         try:
-            sessions = conn.execute("SELECT COUNT(*) AS c FROM sessions").fetchone()["c"]
-            msgs = conn.execute("SELECT COUNT(*) AS c FROM session_messages").fetchone()["c"]
-            summaries = conn.execute(
-                "SELECT COUNT(*) AS c FROM session_summaries"
-            ).fetchone()["c"]
+            sessions = sess_repo.count_sessions(conn)
+            msgs = sess_repo.count_all_messages(conn)
+            summaries = sess_repo.count_all_summaries(conn)
             return {
                 "sessions": sessions,
                 "messages": msgs,
@@ -725,9 +590,9 @@ class SessionMemoryStore:
         """清空所有会话数据(测试隔离用)。"""
         conn = self._connect()
         try:
-            conn.execute("DELETE FROM session_messages")
-            conn.execute("DELETE FROM session_summaries")
-            conn.execute("DELETE FROM sessions")
+            sess_repo.delete_all_messages(conn)
+            sess_repo.delete_all_summaries(conn)
+            sess_repo.delete_all_sessions(conn)
             conn.commit()
         finally:
             conn.close()

@@ -38,6 +38,7 @@ from core import sqlite_util
 from core.text_match import query_fragments as _query_fragments
 from core.text_match import score_fragments as _score_fragments
 from core.exception_policy import downgrade
+from infra.db.repos import memories as mem_repo
 from infra.paths import MEMORY_DIR
 
 
@@ -167,111 +168,42 @@ class MemoryDB:
     def _init_db(self) -> None:
         """初始化数据库(含老库迁移)"""
         conn = self._connect()
-        cursor = conn.cursor()
 
-        # 主表
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS memories (
-                id TEXT PRIMARY KEY,
-                type TEXT NOT NULL,
-                content TEXT NOT NULL,
-                metadata TEXT DEFAULT '{}',
-                embedding BLOB,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                tags TEXT DEFAULT '[]',
-                scope TEXT DEFAULT 'user',
-                confidence REAL DEFAULT 0.5,
-                importance REAL DEFAULT 0.5,
-                status TEXT DEFAULT 'active',
-                supersedes_id TEXT DEFAULT '',
-                source_session_id TEXT DEFAULT '',
-                source_turn_id TEXT DEFAULT '',
-                normalized_key TEXT DEFAULT '',
-                agent_id TEXT DEFAULT ''
-            )
-        """)
+        # 主表 / 提案表 / FTS / 回填索引行 / 索引 都在 repo 里（DDL 见 repos/memories.py）
+        mem_repo.ensure_schema(conn)
 
-        # 老库迁移:去掉 user_id / tenant_id 列（本地单用户化）
-        self._migrate_drop_user_columns(cursor)
+        # 老库迁移:去掉 memories 的 user_id / tenant_id 列（本地单用户化）
+        self._migrate_drop_user_columns(conn)
 
-        # 记忆提案表:子智能体不能直接写长期记忆,只能"提议"
-        # (docs/18 §4.4)。主智能体审完才 commit。
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS memory_proposals (
-                id TEXT PRIMARY KEY,
-                agent_id TEXT DEFAULT '',
-                type TEXT DEFAULT 'context',
-                content TEXT NOT NULL,
-                reason TEXT DEFAULT '',
-                source TEXT DEFAULT 'agent',
-                status TEXT DEFAULT 'pending',
-                created_at TEXT NOT NULL,
-                decided_by TEXT DEFAULT '',
-                decided_at TEXT DEFAULT ''
-            )
-        """)
         # 老库提案表迁移：去掉 user_id 列
-        self._migrate_proposals_drop_user_column(cursor)
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_proposals_status ON memory_proposals(status)"
-        )
-
-        # FTS5 虚拟表用于全文搜索
-        cursor.execute("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-                id,
-                content,
-                content_rowid='rowid',
-                tokenize='unicode61'
-            )
-        """)
-
-        # 回填缺失的索引行(幂等)。
-        #
-        # 老库在引入 FTS 之前就有数据;此外 FTS 插入失败过的记录、
-        # 外部工具直接写 memories 的记录,都会在索引里缺行 ——
-        # 缺了行全文检索就永远召回不到。这里按 id 对齐补一次。
-        cursor.execute("""
-            INSERT INTO memories_fts (id, content)
-            SELECT m.id, m.content FROM memories m
-            WHERE NOT EXISTS (
-                SELECT 1 FROM memories_fts f WHERE f.id = m.id
-            )
-        """)
-
-        # 索引（去掉 user 索引）
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(type)")
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at)")
+        self._migrate_proposals_drop_user_column(conn)
 
         conn.commit()
         conn.close()
 
     @staticmethod
-    def _migrate_drop_user_columns(cursor) -> None:
+    def _migrate_drop_user_columns(conn) -> None:
         """本地单用户化：从历史库移除 user_id / tenant_id 列。
 
         老库这两列存在且可能有索引。SQLite 3.35+ 支持 DROP COLUMN，
         但列上有索引时不能删，所以先删相关索引再删列。幂等：列不存在就跳过。
         """
-        cursor.execute("PRAGMA table_info(memories)")
-        cols = {row[1] for row in cursor.fetchall()}
+        cols = mem_repo.table_columns(conn, "memories")
         if "user_id" in cols or "tenant_id" in cols:
             for idx in ("idx_memories_user", "idx_memories_user_status"):
                 try:
-                    cursor.execute(f"DROP INDEX IF EXISTS {idx}")
+                    mem_repo.drop_index(conn, idx)
                 except Exception as exc:
                     downgrade(exc, where='core/memory_db.py')
             for col in ("user_id", "tenant_id"):
                 if col in cols:
                     try:
-                        cursor.execute(f"ALTER TABLE memories DROP COLUMN {col}")
+                        mem_repo.drop_column(conn, "memories", col)
                     except Exception as exc:
                         # 老版本 SQLite 不支持时保留列，不影响读写
                         downgrade(exc, where="core/memory_db.py::DROP COLUMN")
         # 补齐其余新增列（老库可能缺 agent_id 等），保证 _row_to_entry 不错位
-        cursor.execute("PRAGMA table_info(memories)")
-        existing = {row[1] for row in cursor.fetchall()}
+        existing = mem_repo.table_columns(conn, "memories")
         additions = {
             "scope": "TEXT DEFAULT 'user'",
             "confidence": "REAL DEFAULT 0.5",
@@ -285,18 +217,18 @@ class MemoryDB:
         }
         for column, ddl in additions.items():
             if column not in existing:
-                cursor.execute(f"ALTER TABLE memories ADD COLUMN {column} {ddl}")
-    def _migrate_proposals_drop_user_column(self, cursor) -> None:
+                mem_repo.add_column(conn, "memories", column, ddl)
+
+    def _migrate_proposals_drop_user_column(self, conn) -> None:
         """提案表去掉 user_id 列（在 CREATE 之后调用）。"""
-        cursor.execute("PRAGMA table_info(memory_proposals)")
-        pcols = {row[1] for row in cursor.fetchall()}
+        pcols = mem_repo.table_columns(conn, "memory_proposals")
         if "user_id" in pcols:
             try:
-                cursor.execute("DROP INDEX IF EXISTS idx_proposals_user")
+                mem_repo.drop_index(conn, "idx_proposals_user")
             except Exception as exc:
                 downgrade(exc, where='core/memory_db.py')
             try:
-                cursor.execute("ALTER TABLE memory_proposals DROP COLUMN user_id")
+                mem_repo.drop_column(conn, "memory_proposals", "user_id")
             except Exception as exc:
                 downgrade(exc, where='core/memory_db.py')
     def _row_to_entry(self, row: tuple) -> MemoryEntry:
@@ -372,42 +304,31 @@ class MemoryDB:
         )
         
         conn = self._connect()
-        cursor = conn.cursor()
-        
-        cursor.execute("""
-            INSERT INTO memories (
-                id, type, content, metadata, embedding, created_at, updated_at,
-                tags, scope, confidence, importance, status,
-                supersedes_id, source_session_id, source_turn_id, normalized_key,
-                agent_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            entry.id,
-            entry.type,
-            entry.content,
-            json.dumps(entry.metadata, ensure_ascii=False),
-            json.dumps(entry.embedding) if entry.embedding else None,
-            entry.created_at,
-            entry.updated_at,
-            json.dumps(entry.tags, ensure_ascii=False),
-            entry.scope,
-            entry.confidence,
-            entry.importance,
-            entry.status,
-            entry.supersedes_id,
-            entry.source_session_id,
-            entry.source_turn_id,
-            entry.normalized_key,
-            entry.agent_id,
-        ))
-        
-        # 更新 FTS 表
-        cursor.execute("""
-            INSERT INTO memories_fts (id, content) VALUES (?, ?)
-        """, (entry.id, entry.content))
-        
-        conn.commit()
-        conn.close()
+        try:
+            mem_repo.insert_memory(conn, (
+                entry.id,
+                entry.type,
+                entry.content,
+                json.dumps(entry.metadata, ensure_ascii=False),
+                json.dumps(entry.embedding) if entry.embedding else None,
+                entry.created_at,
+                entry.updated_at,
+                json.dumps(entry.tags, ensure_ascii=False),
+                entry.scope,
+                entry.confidence,
+                entry.importance,
+                entry.status,
+                entry.supersedes_id,
+                entry.source_session_id,
+                entry.source_turn_id,
+                entry.normalized_key,
+                entry.agent_id,
+            ))
+            # 更新 FTS 表（与主表同一事务）
+            mem_repo.insert_fts(conn, entry.id, entry.content)
+            conn.commit()
+        finally:
+            conn.close()
         
         self.logger.info("MemoryDB", f"添加记忆: {entry.id}, type={type}")
         return entry
@@ -415,12 +336,10 @@ class MemoryDB:
     def get(self, id: str) -> Optional[MemoryEntry]:
         """根据 ID 获取记忆"""
         conn = self._connect()
-        cursor = conn.cursor()
-        
-        cursor.execute("SELECT * FROM memories WHERE id = ?", (id,))
-        row = cursor.fetchone()
-        conn.close()
-        
+        try:
+            row = mem_repo.select_by_id(conn, id)
+        finally:
+            conn.close()
         return self._row_to_entry(row) if row else None
 
     def search_fts(
@@ -446,42 +365,22 @@ class MemoryDB:
         if not query or not query.strip():
             return []
         conn = self._connect()
-        cursor = conn.cursor()
-
-        sql = """
-            SELECT m.*, bm25(memories_fts) AS bm25_score
-            FROM memories m
-            JOIN memories_fts fts ON m.id = fts.id
-            WHERE memories_fts MATCH ?
-        """
-        params: List[Any] = [_fts_query(query)]
-
-        if type:
-            sql += " AND m.type = ?"
-            params.append(type)
-        if types:
-            placeholders = ",".join("?" * len(types))
-            sql += f" AND m.type IN ({placeholders})"
-            params.extend(types)
-        if scopes:
-            placeholders = ",".join("?" * len(scopes))
-            sql += f" AND m.scope IN ({placeholders})"
-            params.extend(scopes)
-        if agent_id is not None:
-            sql += " AND m.agent_id = ?"
-            params.append(agent_id)
-        sql += " AND m.status = 'active'"
-        sql += " ORDER BY bm25_score LIMIT ?"
-        params.append(limit)
-
         try:
-            cursor.execute(sql, params)
-            rows = cursor.fetchall()
+            rows = mem_repo.search_fts(
+                conn,
+                _fts_query(query),
+                type=type,
+                types=types,
+                scopes=scopes,
+                agent_id=agent_id,
+                limit=limit,
+            )
         except sqlite3.OperationalError as exc:
             # 中文短词在 unicode61 下可能匹配不到/语法报错,检索降级而不是崩
             self.logger.warning("MemoryDB", f"FTS 检索失败({exc}),降级为空结果")
             rows = []
-        conn.close()
+        finally:
+            conn.close()
 
         out: List[tuple[MemoryEntry, float]] = []
         for row in rows:
@@ -518,27 +417,17 @@ class MemoryDB:
             return []
 
         conn = self._connect()
-        cursor = conn.cursor()
-        sql = "SELECT id, content, metadata FROM memories WHERE status = 'active'"
-        params: List[Any] = []
-        if type:
-            sql += " AND type = ?"
-            params.append(type)
-        if types:
-            placeholders = ",".join("?" * len(types))
-            sql += f" AND type IN ({placeholders})"
-            params.extend(types)
-        if scopes:
-            placeholders = ",".join("?" * len(scopes))
-            sql += f" AND scope IN ({placeholders})"
-            params.extend(scopes)
-        if agent_id is not None:
-            sql += " AND agent_id = ?"
-            params.append(agent_id)
-        sql += " ORDER BY created_at DESC LIMIT ?"
-        params.append(candidate_limit)
-        cursor.execute(sql, params)
-        rows = cursor.fetchall()
+        try:
+            rows = mem_repo.select_cjk_candidates(
+                conn,
+                type=type,
+                types=types,
+                scopes=scopes,
+                agent_id=agent_id,
+                limit=candidate_limit,
+            )
+        finally:
+            conn.close()
 
         # 第一阶段:只打分(id + content),不解析 metadata/tags 的 JSON
         scored: List[tuple[str, float]] = []
@@ -554,14 +443,12 @@ class MemoryDB:
         scored.sort(key=lambda pair: -pair[1])
         top = scored[:limit]
         id_list = [mid for mid, _ in top]
-        placeholders = ",".join("?" * len(id_list))
         conn = self._connect()
-        cursor = conn.cursor()
-        cursor.execute(
-            f"SELECT * FROM memories WHERE id IN ({placeholders})", id_list
-        )
-        by_id = {row[0]: self._row_to_entry(row[: len(_COLUMNS)]) for row in cursor.fetchall()}
-        conn.close()
+        try:
+            full_rows = mem_repo.select_by_ids(conn, id_list)
+        finally:
+            conn.close()
+        by_id = {row[0]: self._row_to_entry(row[: len(_COLUMNS)]) for row in full_rows}
 
         return [
             (by_id[mid], score)
@@ -587,29 +474,12 @@ class MemoryDB:
             List of (MemoryEntry, similarity_score) sorted by score descending
         """
         conn = self._connect()
-        cursor = conn.cursor()
-
-        sql = "SELECT * FROM memories WHERE embedding IS NOT NULL AND status = 'active'"
-        params: List[Any] = []
-
-        if type:
-            sql += " AND type = ?"
-            params.append(type)
-        if types:
-            placeholders = ",".join("?" * len(types))
-            sql += f" AND type IN ({placeholders})"
-            params.extend(types)
-        if scopes:
-            placeholders = ",".join("?" * len(scopes))
-            sql += f" AND scope IN ({placeholders})"
-            params.extend(scopes)
-        if agent_id is not None:
-            sql += " AND agent_id = ?"
-            params.append(agent_id)
-
-        cursor.execute(sql, params)
-        rows = cursor.fetchall()
-        conn.close()
+        try:
+            rows = mem_repo.select_with_embedding(
+                conn, type=type, types=types, scopes=scopes, agent_id=agent_id
+            )
+        finally:
+            conn.close()
 
         # 计算余弦相似度
         results: List[tuple[MemoryEntry, float]] = []
@@ -646,27 +516,12 @@ class MemoryDB:
     ) -> List[MemoryEntry]:
         """获取最近的记忆"""
         conn = self._connect()
-        cursor = conn.cursor()
-
-        sql = "SELECT * FROM memories WHERE status = 'active'"
-        params: List[Any] = []
-
-        if type:
-            sql += " AND type = ?"
-            params.append(type)
-
-        if types:
-            placeholders = ",".join("?" * len(types))
-            sql += f" AND type IN ({placeholders})"
-            params.extend(types)
-
-
-        sql += " ORDER BY created_at DESC LIMIT ?"
-        params.append(limit)
-
-        cursor.execute(sql, params)
-        rows = cursor.fetchall()
-        conn.close()
+        try:
+            rows = mem_repo.select_recent_active(
+                conn, type=type, types=types, limit=limit
+            )
+        finally:
+            conn.close()
 
         return [self._row_to_entry(row) for row in rows]
 
@@ -679,31 +534,23 @@ class MemoryDB:
         if not normalized_key:
             return None
         conn = self._connect()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT * FROM memories
-            WHERE type = ? AND normalized_key = ? AND status = 'active'
-            ORDER BY created_at DESC LIMIT 1
-            """,
-            (type, normalized_key),
-        )
-        row = cursor.fetchone()
-        conn.close()
+        try:
+            row = mem_repo.select_by_key(conn, type, normalized_key)
+        finally:
+            conn.close()
         return self._row_to_entry(row) if row else None
 
     def supersede(self, old_id: str, new_id: str) -> bool:
         """把旧记忆标记为被取代(保留可追溯,不物理删除)"""
         conn = self._connect()
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE memories SET status = 'superseded', supersedes_id = ?, updated_at = ? "
-            "WHERE id = ?",
-            (new_id, datetime.now().isoformat(), old_id),
-        )
-        conn.commit()
-        success = cursor.rowcount > 0
-        conn.close()
+        try:
+            changed = mem_repo.supersede(
+                conn, old_id, new_id, datetime.now().isoformat()
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        success = changed > 0
         # 被取代的记忆不再参与检索 → 从 FTS 摘掉
         if success:
             self._remove_from_fts(old_id)
@@ -720,15 +567,11 @@ class MemoryDB:
         但索引与主表必须保持一致。
         """
         conn = self._connect()
-        cursor = conn.cursor()
         try:
-            cursor.execute(
-                "UPDATE memories SET status = 'deleted', updated_at = ? WHERE id = ?",
-                (datetime.now().isoformat(), id),
-            )
-            success = cursor.rowcount > 0
+            changed = mem_repo.mark_deleted(conn, id, datetime.now().isoformat())
+            success = changed > 0
             if success:
-                cursor.execute("DELETE FROM memories_fts WHERE id = ?", (id,))
+                mem_repo.delete_fts(conn, id)
             conn.commit()
         except sqlite3.OperationalError as exc:
             conn.rollback()
@@ -741,9 +584,8 @@ class MemoryDB:
     def _remove_from_fts(self, id: str) -> None:
         """从 FTS 虚表删除某条记忆"""
         conn = self._connect()
-        cursor = conn.cursor()
         try:
-            cursor.execute("DELETE FROM memories_fts WHERE id = ?", (id,))
+            mem_repo.delete_fts(conn, id)
             conn.commit()
         except sqlite3.OperationalError as exc:
             self.logger.warning("MemoryDB", f"清理 FTS 索引失败({exc}): {id}")
@@ -753,51 +595,40 @@ class MemoryDB:
     def update(self, id: str, content: Optional[str] = None, metadata: Optional[Dict] = None) -> bool:
         """更新记忆"""
         conn = self._connect()
-        cursor = conn.cursor()
-        
-        updates: List[str] = []
-        params: List[Any] = []
-        
-        if content:
-            updates.append("content = ?")
-            params.append(content)
-
-        if metadata:
-            updates.append("metadata = ?")
-            params.append(json.dumps(metadata, ensure_ascii=False))
-
-        updates.append("updated_at = ?")
-        params.append(datetime.now().isoformat())
-
-        params.append(id)
-
-        cursor.execute(f"UPDATE memories SET {', '.join(updates)} WHERE id = ?", params)
-        success = cursor.rowcount > 0
-
-        if success and content:
-            # FTS5 的 UPDATE 在索引缺行时不会补行 —— 先删后插,保证内容与索引一致
-            cursor.execute("DELETE FROM memories_fts WHERE id = ?", (id,))
-            cursor.execute(
-                "INSERT INTO memories_fts (id, content) VALUES (?, ?)", (id, content)
+        try:
+            changed = mem_repo.update_content(
+                conn,
+                id,
+                content=content,
+                metadata_json=(
+                    json.dumps(metadata, ensure_ascii=False) if metadata else None
+                ),
+                updated_at=datetime.now().isoformat(),
             )
+            success = changed > 0
 
-        conn.commit()
-        conn.close()
+            if success and content:
+                # FTS5 的 UPDATE 在索引缺行时不会补行 —— 先删后插,保证内容与索引一致
+                mem_repo.delete_fts(conn, id)
+                mem_repo.insert_fts(conn, id, content)
+
+            conn.commit()
+        finally:
+            conn.close()
 
         return success
 
     def delete(self, id: str) -> bool:
         """删除记忆"""
         conn = self._connect()
-        cursor = conn.cursor()
-        
-        cursor.execute("DELETE FROM memories WHERE id = ?", (id,))
-        success = cursor.rowcount > 0
-        cursor.execute("DELETE FROM memories_fts WHERE id = ?", (id,))
+        try:
+            removed = mem_repo.delete_memory(conn, id)
+            success = removed > 0
+            mem_repo.delete_fts(conn, id)
+            conn.commit()
+        finally:
+            conn.close()
 
-        conn.commit()
-        conn.close()
-        
         return success
 
     def cleanup_old(self, days: int = 90) -> int:
@@ -813,36 +644,20 @@ class MemoryDB:
         Returns:
             删除的记忆条数
         """
-        conn = self._connect()
-        cursor = conn.cursor()
-
         cutoff = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         from datetime import timedelta
         cutoff = cutoff - timedelta(days=days)
 
-        placeholders = ",".join("?" * len(PROFILE_MEMORY_TYPES))
-        where_sql = f"""
-            created_at < ?
-            AND type NOT IN ({placeholders})
-            AND type != 'failure'
-            AND id NOT IN (
-                SELECT id FROM memories WHERE metadata LIKE '%"important":true%'
+        conn = self._connect()
+        try:
+            # 先按同一条件摘掉 FTS 索引,再删主表 ——
+            # 只删主表会留下孤儿索引行(检索走 JOIN 虽然不会召回,但索引会无限膨胀)。
+            count = mem_repo.delete_expired(
+                conn, cutoff.isoformat(), PROFILE_MEMORY_TYPES
             )
-        """
-        params = (cutoff.isoformat(), *PROFILE_MEMORY_TYPES)
-
-        # 先按同一条件摘掉 FTS 索引,再删主表 ——
-        # 只删主表会留下孤儿索引行(检索走 JOIN 虽然不会召回,但索引会无限膨胀)。
-        cursor.execute(
-            f"DELETE FROM memories_fts WHERE id IN (SELECT id FROM memories WHERE {where_sql})",
-            params,
-        )
-        cursor.execute(f"DELETE FROM memories WHERE {where_sql}", params)
-
-        count = cursor.rowcount
-
-        conn.commit()
-        conn.close()
+            conn.commit()
+        finally:
+            conn.close()
 
         self.logger.info("MemoryDB", f"清理过期记忆: 删除 {count} 条")
         return count
@@ -886,23 +701,16 @@ class MemoryDB:
             "decided_at": "",
         }
         conn = self._connect()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            INSERT INTO memory_proposals (
-                id, agent_id, type, content, reason, source,
-                status, created_at, decided_by, decided_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
+        try:
+            mem_repo.insert_proposal(conn, (
                 proposal["id"], proposal["agent_id"],
                 proposal["type"], proposal["content"], proposal["reason"],
                 proposal["source"], proposal["status"], proposal["created_at"],
                 proposal["decided_by"], proposal["decided_at"],
-            ),
-        )
-        conn.commit()
-        conn.close()
+            ))
+            conn.commit()
+        finally:
+            conn.close()
         self.logger.info("MemoryDB", f"记忆提案: {proposal['id']}（{proposal['source']}）")
         return proposal
 
@@ -915,33 +723,20 @@ class MemoryDB:
     ) -> List[Dict[str, Any]]:
         """列出提案（可按状态/智能体过滤）。"""
         conn = self._connect()
-        cursor = conn.cursor()
-        sql = "SELECT * FROM memory_proposals"
-        clauses: List[str] = []
-        params: List[Any] = []
-        if status:
-            clauses.append("status = ?")
-            params.append(status)
-        if agent_id:
-            clauses.append("agent_id = ?")
-            params.append(agent_id)
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC LIMIT ?"
-        params.append(limit)
-        cursor.execute(sql, params)
-        rows = cursor.fetchall()
-        conn.close()
+        try:
+            rows = mem_repo.select_proposals(
+                conn, status=status, agent_id=agent_id, limit=limit
+            )
+        finally:
+            conn.close()
         return [_proposal_row_to_dict(row) for row in rows]
 
     def get_proposal(self, proposal_id: str) -> Optional[Dict[str, Any]]:
         conn = self._connect()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT * FROM memory_proposals WHERE id = ?", (proposal_id,)
-        )
-        row = cursor.fetchone()
-        conn.close()
+        try:
+            row = mem_repo.select_proposal(conn, proposal_id)
+        finally:
+            conn.close()
         return _proposal_row_to_dict(row) if row else None
 
     def decide_proposal(
@@ -949,16 +744,18 @@ class MemoryDB:
     ) -> bool:
         """裁决提案（accepted / rejected）。"""
         conn = self._connect()
-        cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE memory_proposals SET status = ?, decided_by = ?, decided_at = ? "
-            "WHERE id = ?",
-            (status, decided_by or "", datetime.now().isoformat(), proposal_id),
-        )
-        changed = cursor.rowcount > 0
-        conn.commit()
-        conn.close()
-        return changed
+        try:
+            changed = mem_repo.decide_proposal(
+                conn,
+                proposal_id,
+                status=status,
+                decided_by=decided_by or "",
+                decided_at=datetime.now().isoformat(),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return changed > 0
 
     def clear_all(self) -> int:
         """清空所有记忆(含 FTS 索引)。
@@ -972,13 +769,13 @@ class MemoryDB:
             删除的条数
         """
         conn = self._connect()
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM memories")
-        count = cursor.fetchone()[0]
-        cursor.execute("DELETE FROM memories")
-        cursor.execute("DELETE FROM memories_fts")
-        conn.commit()
-        conn.close()
+        try:
+            count = mem_repo.count_memories(conn)
+            mem_repo.delete_all_memories(conn)
+            mem_repo.delete_all_fts(conn)
+            conn.commit()
+        finally:
+            conn.close()
         self.logger.info("MemoryDB", f"清空记忆: 删除 {count} 条")
         return count
 
@@ -989,28 +786,23 @@ class MemoryDB:
     def get_stats(self) -> Dict[str, Any]:
         """获取统计信息"""
         conn = self._connect()
-        cursor = conn.cursor()
+        try:
+            # 总数
+            total = mem_repo.count_memories(conn)
 
-        # 总数
-        cursor.execute("SELECT COUNT(*) FROM memories")
-        total = cursor.fetchone()[0]
+            # 按状态统计
+            by_status = dict(mem_repo.group_by_status(conn))
 
-        # 按状态统计
-        cursor.execute("SELECT status, COUNT(*) FROM memories GROUP BY status")
-        by_status = dict(cursor.fetchall())
+            # 按类型统计
+            by_type = dict(mem_repo.group_by_type(conn))
 
-        # 按类型统计
-        cursor.execute("SELECT type, COUNT(*) FROM memories GROUP BY type")
-        by_type = dict(cursor.fetchall())
-
-        # 有向量的记忆数
-        cursor.execute("SELECT COUNT(*) FROM memories WHERE embedding IS NOT NULL")
-        with_embedding = cursor.fetchone()[0]
+            # 有向量的记忆数
+            with_embedding = mem_repo.count_with_embedding(conn)
+        finally:
+            conn.close()
 
         # 数据库大小
         db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
-
-        conn.close()
 
         return {
             "total": total,

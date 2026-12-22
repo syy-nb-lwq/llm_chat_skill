@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from core import sqlite_util
 from core.exception_policy import downgrade
+from infra.db.repos import orchestration as orch_repo
 from infra.logger import get_logger
 from infra.paths import MEMORY_DIR
 
@@ -53,39 +54,7 @@ _DB_ERRORS = (sqlite3.Error, OSError)
 #: 单次清理上限（避免热路径长事务）
 PURGE_BATCH = 50
 
-_SCHEMA = (
-    """
-    CREATE TABLE IF NOT EXISTS orchestration_run (
-        session_id   TEXT    NOT NULL,
-        plan_id      TEXT    NOT NULL,
-        status       TEXT    NOT NULL,
-        owner_pid    INTEGER NOT NULL,
-        heartbeat_at REAL    NOT NULL,
-        created_at   REAL    NOT NULL,
-        updated_at   REAL    NOT NULL,
-        snapshot     TEXT    NOT NULL,
-        PRIMARY KEY (session_id, plan_id)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS orchestration_task (
-        session_id    TEXT    NOT NULL,
-        plan_id       TEXT    NOT NULL,
-        node_id       TEXT    NOT NULL,
-        attempt_id    TEXT    NOT NULL,
-        attempt       INTEGER NOT NULL DEFAULT 1,
-        status        TEXT    NOT NULL,
-        rework_reason TEXT    NOT NULL DEFAULT '',
-        goal          TEXT    NOT NULL DEFAULT '',
-        updated_at    REAL    NOT NULL,
-        PRIMARY KEY (session_id, plan_id, node_id)
-    )
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_run_session_status
-        ON orchestration_run(session_id, status, updated_at DESC)
-    """,
-)
+#: 建表 DDL 在 infra/db/repos/orchestration.py（一表一 repo）。
 
 
 def _pid_alive(pid: int) -> bool:
@@ -130,8 +99,7 @@ class OrchestrationStore:
             return True
         try:
             with closing(sqlite_util.connect(self.db_path)) as conn:
-                for stmt in _SCHEMA:
-                    conn.execute(stmt)
+                orch_repo.ensure_schema(conn)
                 conn.commit()
             self._schema_ready = True
             return True
@@ -169,21 +137,8 @@ class OrchestrationStore:
         try:
             with closing(sqlite_util.connect(self.db_path)) as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                # created_at 只在首次插入时写入 —— 用 COALESCE 保留原值
-                conn.execute(
-                    """
-                    INSERT INTO orchestration_run
-                        (session_id, plan_id, status, owner_pid,
-                         heartbeat_at, created_at, updated_at, snapshot)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(session_id, plan_id) DO UPDATE SET
-                        status=excluded.status,
-                        owner_pid=excluded.owner_pid,
-                        heartbeat_at=excluded.heartbeat_at,
-                        updated_at=excluded.updated_at,
-                        snapshot=excluded.snapshot
-                    """,
-                    (session_id, plan_id, status, pid, now, now, now, payload),
+                orch_repo.upsert_run(
+                    conn, session_id, plan_id, status, pid, now, payload
                 )
                 self._write_projection(conn, session_id, plan_id, snapshot, now)
                 conn.commit()
@@ -197,13 +152,11 @@ class OrchestrationStore:
         now = time.time()
         try:
             with closing(sqlite_util.connect(self.db_path)) as conn:
-                cur = conn.execute(
-                    "UPDATE orchestration_run SET heartbeat_at=?, updated_at=? "
-                    "WHERE session_id=? AND plan_id=?",
-                    (now, now, str(session_id or ""), str(plan_id or "")),
+                changed = orch_repo.update_heartbeat(
+                    conn, str(session_id or ""), str(plan_id or ""), now
                 )
                 conn.commit()
-                return cur.rowcount > 0
+                return changed > 0
         except _DB_ERRORS as exc:
             downgrade(exc, where="core/agentkit/store.py::touch")
             return False
@@ -213,14 +166,12 @@ class OrchestrationStore:
         now = time.time()
         try:
             with closing(sqlite_util.connect(self.db_path)) as conn:
-                cur = conn.execute(
-                    "UPDATE orchestration_run SET status=?, heartbeat_at=?, updated_at=? "
-                    "WHERE session_id=? AND plan_id=?",
-                    (str(status or STATUS_FINISHED), now, now,
-                     str(session_id or ""), str(plan_id or "")),
+                changed = orch_repo.update_status(
+                    conn, str(session_id or ""), str(plan_id or ""),
+                    str(status or STATUS_FINISHED), now,
                 )
                 conn.commit()
-                return cur.rowcount > 0
+                return changed > 0
         except _DB_ERRORS as exc:
             downgrade(exc, where="core/agentkit/store.py::close_run")
             return False
@@ -237,10 +188,9 @@ class OrchestrationStore:
         try:
             with closing(sqlite_util.connect(self.db_path)) as conn:
                 conn.row_factory = sqlite3.Row
-                row = conn.execute(
-                    "SELECT * FROM orchestration_run WHERE session_id=? AND plan_id=?",
-                    (str(session_id or ""), str(plan_id or "")),
-                ).fetchone()
+                row = orch_repo.select_run(
+                    conn, str(session_id or ""), str(plan_id or "")
+                )
         except _DB_ERRORS as exc:
             downgrade(exc, where="core/agentkit/store.py::load_run")
             return None
@@ -262,22 +212,17 @@ class OrchestrationStore:
         cutoff = time.time() - float(days) * 86400
         try:
             with closing(sqlite_util.connect(self.db_path)) as conn:
-                rows = conn.execute(
-                    "SELECT session_id, plan_id FROM orchestration_run "
-                    "WHERE status NOT IN (?, ?) AND updated_at < ? LIMIT ?",
-                    (STATUS_RUNNING, STATUS_INTERRUPTED, cutoff, PURGE_BATCH),
-                ).fetchall()
+                rows = orch_repo.select_expired(
+                    conn,
+                    (STATUS_RUNNING, STATUS_INTERRUPTED),
+                    cutoff,
+                    PURGE_BATCH,
+                )
                 if not rows:
                     return 0
                 for session_id, plan_id in rows:
-                    conn.execute(
-                        "DELETE FROM orchestration_task WHERE session_id=? AND plan_id=?",
-                        (session_id, plan_id),
-                    )
-                    conn.execute(
-                        "DELETE FROM orchestration_run WHERE session_id=? AND plan_id=?",
-                        (session_id, plan_id),
-                    )
+                    orch_repo.delete_tasks_for_run(conn, session_id, plan_id)
+                    orch_repo.delete_run(conn, session_id, plan_id)
                 conn.commit()
                 return len(rows)
         except _DB_ERRORS as exc:
@@ -338,13 +283,13 @@ class OrchestrationStore:
         try:
             with closing(sqlite_util.connect(self.db_path)) as conn:
                 conn.row_factory = sqlite3.Row
-                rows = conn.execute(
-                    "SELECT * FROM orchestration_run "
-                    "WHERE session_id=? AND status IN (?, ?) "
-                    "ORDER BY updated_at DESC LIMIT ?",
-                    (str(session_id or ""), STATUS_RUNNING, STATUS_INTERRUPTED,
-                     max(1, int(limit))),
-                ).fetchall()
+                rows = orch_repo.select_unfinished(
+                    conn,
+                    str(session_id or ""),
+                    STATUS_RUNNING,
+                    STATUS_INTERRUPTED,
+                    max(1, int(limit)),
+                )
         except _DB_ERRORS as exc:
             downgrade(exc, where="core/agentkit/store.py::_select_unfinished")
             return []
@@ -424,29 +369,14 @@ class OrchestrationStore:
                 continue
             report = reports.get(node_id) or {}
             attempt = int(attempts.get(node_id) or 1)
-            conn.execute(
-                """
-                INSERT INTO orchestration_task
-                    (session_id, plan_id, node_id, attempt_id, attempt,
-                     status, rework_reason, goal, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(session_id, plan_id, node_id) DO UPDATE SET
-                    attempt_id=excluded.attempt_id,
-                    attempt=excluded.attempt,
-                    status=excluded.status,
-                    rework_reason=excluded.rework_reason,
-                    goal=excluded.goal,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    session_id, plan_id, node_id,
-                    str(attempt_ids.get(node_id) or node_id),
-                    attempt,
-                    str((report or {}).get("status") or "pending"),
-                    str(reasons.get(node_id) or ""),
-                    str(brief.get("goal") or "")[:500],
-                    now,
-                ),
-            )
+            orch_repo.upsert_task(conn, (
+                session_id, plan_id, node_id,
+                str(attempt_ids.get(node_id) or node_id),
+                attempt,
+                str((report or {}).get("status") or "pending"),
+                str(reasons.get(node_id) or ""),
+                str(brief.get("goal") or "")[:500],
+                now,
+            ))
             rows += 1
         return rows
