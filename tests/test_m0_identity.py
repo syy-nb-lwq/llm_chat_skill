@@ -10,8 +10,8 @@ import asyncio
 
 import pytest
 
-from core.identity import IdentityContext, new_id
-from core.critic import build_execution_context
+from core.runtime.identity import IdentityContext, new_id
+from core.runtime.critic import build_execution_context
 from tools.base import ToolResult
 
 
@@ -83,7 +83,7 @@ def test_build_execution_context_fallback_when_meta_attempts_missing():
 async def test_agent_handle_unique_execution_id_per_call(monkeypatch, stub_intent):
     """同 session 多次 handle 必须生成不同 execution_id。"""
     from infra.llm import LLMClient
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     stub_intent("chitchat")   # 意图由 L1 判;测试里要"走直答"就 stub L1
 
@@ -107,7 +107,7 @@ async def test_agent_handle_unique_execution_id_per_call(monkeypatch, stub_inten
                 yield c
 
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: StubLLM())
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: StubLLM())
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: StubLLM())
     from infra import llm as _l
     _l._llm_client = None
 

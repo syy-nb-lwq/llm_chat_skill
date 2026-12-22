@@ -7,7 +7,7 @@
 """
 import json
 
-from core.stream_json import JsonStreamParser
+from core.runtime.stream_json import JsonStreamParser
 
 
 def _feed_all(parser, text, size=7):

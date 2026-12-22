@@ -2,8 +2,8 @@
   "banned_edges": [],
   "module_cycles": [],
   "all_cycles": [
-    "core.memory_writer,core.profile_digest,core.profile_llm",
-    "core.path_resolver,core.workspace_view,tools.sources.mcp_source",
+    "core.memory.memory_writer,core.memory.profile_digest,core.memory.profile_llm",
+    "core.policy.path_resolver,core.policy.workspace_view,tools.sources.mcp_source",
     "tools.base,tools.search,tools.validation,tools.weather"
   ]
 }

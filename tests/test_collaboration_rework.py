@@ -8,8 +8,8 @@ import asyncio
 
 import pytest
 
-from core.agentkit.brief import ReportPacket
-from core.agentkit.runtime import CollaborationSession
+from core.subagents.agentkit.brief import ReportPacket
+from core.subagents.agentkit.runtime import CollaborationSession
 from core.subagents import SubAgentPool
 
 

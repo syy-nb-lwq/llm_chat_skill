@@ -7,7 +7,7 @@ from fastapi import APIRouter, WebSocket
 from fastapi_websocket_pubsub import PubSubEndpoint, ALL_TOPICS
 
 from api.middleware.origin_guard import origin_allowed
-from core.events import (
+from core.runtime.events import (
     EV_CONNECTED,
     EV_ERROR,
     EV_FEEDBACK_ACK,
@@ -15,7 +15,7 @@ from core.events import (
     EV_PONG,
     EV_RESET_ACK,
 )
-from core.image_payload import MAX_IMAGES_PER_TURN
+from core.runtime.image_payload import MAX_IMAGES_PER_TURN
 from infra.logger import get_logger
 
 
@@ -183,7 +183,7 @@ async def dispatcher(subscription, data: Any):
         if topic.startswith("init/"):
             conn_id = topic[5:]
             # 身份由服务端签发；会话恢复靠客户端带回的 session_id
-            from core.session import sessions
+            from core.runtime.session import sessions
 
             identity = await sessions.issue_identity(
                 conn_id,
@@ -195,7 +195,7 @@ async def dispatcher(subscription, data: Any):
 
         if topic.startswith("chat/"):
             conn_id = topic[5:]
-            from core.session import sessions
+            from core.runtime.session import sessions
 
             identity = sessions.resolve_identity(conn_id)
             if identity is None:
@@ -253,7 +253,7 @@ async def dispatcher(subscription, data: Any):
 
         if topic.startswith("reset/"):
             conn_id = topic[6:]
-            from core.session import sessions
+            from core.runtime.session import sessions
 
             identity = sessions.resolve_identity(conn_id)
             if identity is None:
@@ -284,7 +284,7 @@ async def dispatcher(subscription, data: Any):
         if topic.startswith("feedback/"):
             # 用户对某条回答打「👍 / 👎」——自演化最可靠的质量信号
             conn_id = topic[9:]          # "feedback/" 是 9 个字符
-            from core.session import sessions
+            from core.runtime.session import sessions
 
             identity = sessions.resolve_identity(conn_id)
             if identity is None:

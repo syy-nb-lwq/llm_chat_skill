@@ -48,7 +48,7 @@ class _RecordingLLM:
 
 
 def _patch_llm(monkeypatch, fake):
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: fake)
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
     from infra import llm as llm_mod
 
@@ -75,7 +75,7 @@ def test_orchestrator_system_prompt_contains_profile():
 async def test_chitchat_answer_sees_profile(monkeypatch):
     """闲聊轮也必须带画像 —— 说话方式偏好主要发生在闲聊轮"""
     from agents.manager import IntentType, PlanResult
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     fake = _patch_llm(monkeypatch, _RecordingLLM())
 
@@ -109,7 +109,7 @@ async def test_chitchat_answer_sees_profile(monkeypatch):
 async def test_task_answer_sees_profile(monkeypatch):
     """任务轮也必须带画像"""
     from agents.manager import IntentType, PlanResult
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     fake = _patch_llm(monkeypatch, _RecordingLLM())
 
@@ -141,7 +141,7 @@ async def test_task_answer_sees_profile(monkeypatch):
 async def test_profile_read_failure_does_not_break_answer(monkeypatch):
     """画像读挂了不能影响回答(降级为空块)"""
     from agents.manager import IntentType, PlanResult
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     fake = _patch_llm(monkeypatch, _RecordingLLM())
 
@@ -207,7 +207,7 @@ def test_real_embeddings_are_not_synthetic():
 
 def test_set_embedding_service_rejects_synthetic():
     """绑 mock 向量 → 语义通道必须关掉"""
-    from core.semantic_memory import SemanticMemoryStore
+    from core.memory.semantic_memory import SemanticMemoryStore
     from infra.embedding import MockEmbedding
 
     store = SemanticMemoryStore.__new__(SemanticMemoryStore)
@@ -225,7 +225,7 @@ def test_set_embedding_service_rejects_synthetic():
 
 
 def test_set_embedding_service_accepts_real_provider():
-    from core.semantic_memory import SemanticMemoryStore
+    from core.memory.semantic_memory import SemanticMemoryStore
     from infra.embedding import BaseEmbeddingService
     from infra.logger import get_logger
 
@@ -267,8 +267,8 @@ async def test_synthetic_vectors_do_not_corrupt_ranking():
     背景:mock 向量下任意两句余弦相似度 ≈ 0.81,用它做语义检索
     会把全文检索的真实命中挤掉(实测查"北京天气"返回"周报要有结论")。
     """
-    from core.memory_db import MemoryDB
-    from core.semantic_memory import SemanticMemoryStore
+    from core.memory.memory_db import MemoryDB
+    from core.memory.semantic_memory import SemanticMemoryStore
     from infra.embedding import MockEmbedding
 
     tmp = Path(tempfile.mkdtemp())
@@ -311,7 +311,7 @@ async def test_synthetic_vectors_do_not_corrupt_ranking():
 # ============================================================
 
 def test_turn_trace_marks_stages():
-    from core.trace import STAGE_PLAN, STAGE_TOTAL, TurnTrace
+    from core.runtime.trace import STAGE_PLAN, STAGE_TOTAL, TurnTrace
 
     tr = TurnTrace(trace_id="t1")
     tr.mark(STAGE_PLAN, 12.34)
@@ -324,7 +324,7 @@ def test_turn_trace_marks_stages():
 
 
 def test_trace_recorder_roundtrip():
-    from core.trace import TraceRecorder, TurnTrace
+    from core.runtime.trace import TraceRecorder, TurnTrace
 
     tmp = Path(tempfile.mkdtemp())
     path = tmp / "sub" / "traces.jsonl"
@@ -341,7 +341,7 @@ def test_trace_recorder_roundtrip():
 
 
 def test_trace_recorder_disabled_is_noop():
-    from core.trace import TraceRecorder, TurnTrace
+    from core.runtime.trace import TraceRecorder, TurnTrace
 
     tmp = Path(tempfile.mkdtemp())
     path = tmp / "traces.jsonl"
@@ -353,7 +353,7 @@ def test_trace_recorder_disabled_is_noop():
 
 def test_trace_recorder_swallows_write_error():
     """观测不能拖垮业务"""
-    from core.trace import TraceRecorder, TurnTrace
+    from core.runtime.trace import TraceRecorder, TurnTrace
 
     rec = TraceRecorder(path=Path("X:/definitely/not/writable/x.jsonl"), enabled=True)
     rec.record(TurnTrace(trace_id="t1"))  # 不抛异常即通过
@@ -363,13 +363,13 @@ def test_trace_recorder_swallows_write_error():
 async def test_agent_emits_trace(monkeypatch, tmp_path):
     """跑一轮对话后应该留下一条 trace"""
     from agents.manager import IntentType, PlanResult
-    from core.agent import Agent
-    from core.trace import STAGE_TOTAL, TraceRecorder
+    from core.runtime.agent import Agent
+    from core.runtime.trace import STAGE_TOTAL, TraceRecorder
 
     fake = _patch_llm(monkeypatch, _RecordingLLM())
 
     recorder = TraceRecorder(path=tmp_path / "traces.jsonl", enabled=True)
-    monkeypatch.setattr("core.trace.get_trace_recorder", lambda: recorder)
+    monkeypatch.setattr("core.runtime.trace.get_trace_recorder", lambda: recorder)
 
     agent = Agent(persist_session=False)
 
@@ -401,7 +401,7 @@ async def test_empty_answer_is_replaced_with_fallback(monkeypatch, tmp_path):
     用户会以为系统卡死了。必须兜底成一句明确的失败说明。
     """
     from agents.manager import IntentType, PlanResult
-    from core.agent import EMPTY_ANSWER_TEXT, Agent
+    from core.runtime.agent import EMPTY_ANSWER_TEXT, Agent
 
     class _EmptyLLM:
         async def chat_with_retry(self, messages, **kw):
@@ -439,7 +439,7 @@ async def test_empty_answer_is_replaced_with_fallback(monkeypatch, tmp_path):
 # ============================================================
 
 def test_sqlite_connection_uses_wal():
-    from core import sqlite_util
+    from infra.db import pool as sqlite_util
 
     tmp = Path(tempfile.mkdtemp())
     conn = sqlite_util.connect(tmp / "x.db")
@@ -453,7 +453,7 @@ def test_sqlite_connection_uses_wal():
 
 
 def test_memory_db_uses_wal():
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     tmp = Path(tempfile.mkdtemp())
     db = MemoryDB(db_path=tmp / "m.db")
@@ -467,7 +467,7 @@ def test_memory_db_uses_wal():
 
 def test_concurrent_writes_do_not_fail():
     """8 线程并发写 200 条:不报错、不丢数据"""
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     tmp = Path(tempfile.mkdtemp())
     db = MemoryDB(db_path=tmp / "m.db")
@@ -495,7 +495,7 @@ def test_concurrent_writes_do_not_fail():
 
 
 def test_session_memory_uses_wal():
-    from core.session_memory import SessionMemoryStore
+    from core.memory.session_memory import SessionMemoryStore
 
     tmp = Path(tempfile.mkdtemp())
     store = SessionMemoryStore(db_path=tmp / "s.db")

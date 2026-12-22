@@ -14,7 +14,7 @@ workspace/"，但当时没有任何代码 mkdir 它，所以没人发现。一�
 """
 import pytest
 
-from core.agentkit.roles import default_roles
+from core.subagents.agentkit.roles import default_roles
 
 
 def _roles():

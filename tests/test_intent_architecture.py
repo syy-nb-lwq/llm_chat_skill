@@ -22,7 +22,7 @@
 """
 import pytest
 
-from core.intent_detector import IntentCategory, IntentDetector
+from core.intents.intent_detector import IntentCategory, IntentDetector
 
 
 # ============================================================
@@ -87,7 +87,7 @@ def test_no_intent_rule_api_on_detector():
     这些名字以前存在:L0 和 ManagerAgent 各拿一份去判意图,
     两处判定必然漂移。删掉它们是为了让"想加规则"变得费劲。
     """
-    import core.intent_detector as mod
+    import core.intents.intent_detector as mod
 
     for gone in (
         "is_teach_intent",

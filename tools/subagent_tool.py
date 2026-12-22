@@ -117,7 +117,7 @@ class RunSubAgentsTool(Tool):
     def _role_catalog() -> str:
         """岗位一览（给 planner 选岗用）。"""
         try:
-            from core.agentkit.roles import default_roles
+            from core.subagents.agentkit.roles import default_roles
 
             lines = []
             for role in default_roles():
@@ -132,7 +132,7 @@ class RunSubAgentsTool(Tool):
             return ""
 
     async def execute(self, tasks: Optional[List[Dict[str, Any]]] = None) -> ToolResult:
-        from core.event_bus import emit
+        from core.runtime.event_bus import emit
         from core.subagents import current_depth, current_role, get_subagent_pool
 
         specs = tasks or []
@@ -178,8 +178,8 @@ class RunSubAgentsTool(Tool):
             )
 
         # 协作模式：建 session → 建图 → 登记 → 拓扑调度 → 裁决（生命周期绑定本轮）
-        from core.agentkit.runtime import CollaborationSession, get_store
-        from core.exec_context import current_agent_id, get_exec_context
+        from core.subagents.agentkit.runtime import CollaborationSession, get_store
+        from core.runtime.exec_context import current_agent_id, get_exec_context
 
         # 看门狗租约 / 落库 / 返工配额一律从配置读（docs/25 决策 #1，docs/27 §11）
         try:
@@ -208,7 +208,7 @@ class RunSubAgentsTool(Tool):
 
         # tools 解析器：按角色白名单填实际工具（generalist 用全量已注册工具）
         from tools.hub import get_tool_hub
-        from core.agentkit.roles import default_roles
+        from core.subagents.agentkit.roles import default_roles
 
         role_map = {r.role_id: r for r in default_roles()}
 
@@ -295,13 +295,13 @@ class ResumeSubAgentsTool(Tool):
         )
 
     async def execute(self, plan_id: Optional[str] = None) -> ToolResult:
-        from core.agentkit.runtime import (
+        from core.subagents.agentkit.runtime import (
             CollaborationSession,
             SnapshotError,
             get_store,
         )
-        from core.agentkit.roles import default_roles
-        from core.exec_context import get_exec_context
+        from core.subagents.agentkit.roles import default_roles
+        from core.runtime.exec_context import get_exec_context
         from core.subagents import get_subagent_pool
 
         ctx = get_exec_context()
@@ -372,7 +372,7 @@ class ResumeSubAgentsTool(Tool):
         pool = get_subagent_pool()
 
         async def on_event(event: str, payload: dict):
-            from core.event_bus import emit
+            from core.runtime.event_bus import emit
 
             await emit(event, payload)
 
@@ -438,8 +438,8 @@ class SubAgentStatusTool(Tool):
         # 落库批次的摘要（跨轮可续跑的线索）；读不到就当没有，不影响本轮状态
         persisted = []
         try:
-            from core.agentkit.runtime import list_resumable
-            from core.exec_context import get_exec_context
+            from core.subagents.agentkit.runtime import list_resumable
+            from core.runtime.exec_context import get_exec_context
 
             session_id = get_exec_context().session_id
             if session_id:

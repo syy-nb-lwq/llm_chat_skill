@@ -19,7 +19,7 @@ from typing import Any, List
 
 import pytest
 
-from core.skill_harvest import (
+from core.skills.skill_harvest import (
     HarvestResult,
     SkillDraftStore,
     _build_trajectory,
@@ -120,7 +120,7 @@ def drafts(tmp_path):
 
 @pytest.fixture
 def ledger(tmp_path):
-    from core.skill_ledger import CompetenceLedger
+    from core.skills.skill_ledger import CompetenceLedger
 
     return CompetenceLedger(path=tmp_path / "ledger.json")
 
@@ -532,7 +532,7 @@ async def test_handles_llm_exception(drafts):
 
 
 def test_extract_json_tolerates_fence():
-    from core.skill_harvest import _extract_json
+    from core.skills.skill_harvest import _extract_json
 
     fenced = "好的，这是结果：\n```json\n{\"name\": \"x\"}\n```\n希望有用"
     assert _extract_json(fenced) == {"name": "x"}
@@ -590,7 +590,7 @@ def test_draft_delete(drafts):
 
 def test_approve_draft_activates_skill(drafts, monkeypatch):
     """批准之后要**激活**（set_active=True），否则 planner 永远看不到。"""
-    import core.skill_harvest as mod
+    import core.skills.skill_harvest as mod
 
     monkeypatch.setattr(mod, "_draft_store", drafts)
     skill = build_skill_from_plan(
@@ -607,7 +607,7 @@ def test_approve_draft_activates_skill(drafts, monkeypatch):
 
 
 def test_approve_missing_draft(drafts, monkeypatch):
-    import core.skill_harvest as mod
+    import core.skills.skill_harvest as mod
 
     monkeypatch.setattr(mod, "_draft_store", drafts)
     ok, msg = approve_draft("nope", store=FakeSkillStore())
@@ -616,7 +616,7 @@ def test_approve_missing_draft(drafts, monkeypatch):
 
 
 def test_approve_refuses_duplicate_name(drafts, monkeypatch):
-    import core.skill_harvest as mod
+    import core.skills.skill_harvest as mod
 
     monkeypatch.setattr(mod, "_draft_store", drafts)
     skill = build_skill_from_plan(GOOD_PAYLOAD, user_input="x", tool_results=_results(2))
@@ -640,7 +640,7 @@ def test_harvest_result_bool_and_dict():
 
 @pytest.fixture
 def api_client(tmp_path, monkeypatch):
-    import core.skill_harvest as mod
+    import core.skills.skill_harvest as mod
     from fastapi.testclient import TestClient
 
     store = SkillDraftStore(base_path=tmp_path / "drafts")
@@ -668,7 +668,7 @@ def test_approve_draft_api(api_client, monkeypatch):
     from infra.config import config
 
     monkeypatch.setattr(config, "owner_token", "")
-    monkeypatch.setattr("core.skill_harvest.approve_draft", lambda draft_id: (True, "ok"))
+    monkeypatch.setattr("core.skills.skill_harvest.approve_draft", lambda draft_id: (True, "ok"))
 
     skill = build_skill_from_plan(GOOD_PAYLOAD, user_input="x", tool_results=_results(2))
     store.save(skill)
@@ -699,7 +699,7 @@ def test_delete_draft_api(api_client, monkeypatch):
 
 def test_rejects_method_that_repeats_tool_names(drafts):
     """正文点名多个工具 → 这是调用日志，不是方法论。"""
-    from core.skill_harvest import _build_skill_from_plan
+    from core.skills.skill_harvest import _build_skill_from_plan
 
     payload = dict(GOOD_PAYLOAD)
     payload["method"] = (
@@ -716,7 +716,7 @@ def test_rejects_method_that_repeats_tool_names(drafts):
 
 def test_warns_when_only_steps_without_judgement():
     """三步以上却一个判断都没有 → 提醒（不拒收，人来定）。"""
-    from core.skill_harvest import assess_method_quality
+    from core.skills.skill_harvest import assess_method_quality
 
     q = assess_method_quality(
         "第一步，打开官网；第二步，看定价页；第三步，搜一下评测；第四步，整理成表格。"
@@ -727,7 +727,7 @@ def test_warns_when_only_steps_without_judgement():
 
 def test_flags_patterns_copied_from_origin():
     """触发词直接抄用户原话 → 以后只有原话能命中，等于没写。"""
-    from core.skill_harvest import assess_method_quality
+    from core.skills.skill_harvest import assess_method_quality
 
     q = assess_method_quality(
         "如果目标是选品，就先算清成本与佣金，再判断竞争度是否可接受。",
@@ -778,7 +778,7 @@ def test_trajectory_carries_failure_reason_without_secrets():
 
 def test_approve_draft_persists_through_restart(tmp_path, drafts, monkeypatch):
     """批准后必须**落盘** —— 否则重启一次技能库又空了。"""
-    import core.skill_harvest as mod
+    import core.skills.skill_harvest as mod
     from skills.manager import SkillStore
 
     monkeypatch.setattr(mod, "_draft_store", drafts)
@@ -826,7 +826,7 @@ def test_approve_revision_bumps_version(drafts, ledger, monkeypatch):
     这是"技能不断完善"的落点：同一类事做得越多，同一条技能越准，
     而不是技能数量往上涨、每条都只说了一部分。
     """
-    import core.skill_harvest as mod
+    import core.skills.skill_harvest as mod
     from skills.models import Skill
 
     monkeypatch.setattr(mod, "get_ledger", lambda: ledger)
@@ -858,7 +858,7 @@ def test_approve_revision_bumps_version(drafts, ledger, monkeypatch):
 
 def test_approve_revision_refuses_when_target_gone(drafts, ledger, monkeypatch):
     """目标技能被删了就明确失败，别把修订当成新技能塞进去。"""
-    import core.skill_harvest as mod
+    import core.skills.skill_harvest as mod
 
     monkeypatch.setattr(mod, "get_ledger", lambda: ledger)
     store = FakeVersionedStore(None)

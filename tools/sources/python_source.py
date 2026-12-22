@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from tools.base import Tool, ToolResult, ToolSchema
 from tools.sources.base import SourceType, ToolSource, ToolSourceBase
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 def _flag_allows(tool: Tool) -> bool:

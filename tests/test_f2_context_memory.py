@@ -11,22 +11,22 @@
 """
 import pytest
 
-from core.agentkit.blackboard import Blackboard
-from core.agentkit.context import (
+from core.subagents.agentkit.blackboard import Blackboard
+from core.subagents.agentkit.context import (
     SOURCE_BRIEF,
     SOURCE_MEMORY,
     SOURCE_TOOL,
     ContextAssembler,
     ContextBlock,
 )
-from core.agentkit.memory import MemoryFacade, MemoryPermissionError
-from core.agentkit.roles import default_roles
-from core.exec_context import reset_exec_context, set_exec_context
+from core.subagents.agentkit.memory import MemoryFacade, MemoryPermissionError
+from core.subagents.agentkit.roles import default_roles
+from core.runtime.exec_context import reset_exec_context, set_exec_context
 
 
 @pytest.fixture
 def db(tmp_path):
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     return MemoryDB(db_path=tmp_path / "memories.db")
 
@@ -177,8 +177,8 @@ def test_budget_trims_and_records_what_was_dropped():
 
 def test_context_builder_produces_smaller_injection_when_info_is_scarce(tmp_path, monkeypatch):
     """同一个子任务，信息多少会改变注入量 —— 这就是"按需"。"""
-    from core.agentkit.sources import ContextBuilder
-    from core.memory_db import MemoryDB
+    from core.subagents.agentkit.sources import ContextBuilder
+    from core.memory.memory_db import MemoryDB
 
     db = MemoryDB(db_path=tmp_path / "memories.db")
     facade = MemoryFacade(db=db)
@@ -203,8 +203,8 @@ def test_context_builder_produces_smaller_injection_when_info_is_scarce(tmp_path
 
 def test_context_builder_writes_injection_log(tmp_path, monkeypatch):
     """注入日志：复盘时第一件事就是看它。"""
-    import core.audit as audit_mod
-    from core.agentkit.sources import ContextBuilder
+    import core.policy.audit as audit_mod
+    from core.subagents.agentkit.sources import ContextBuilder
 
     lines = []
 

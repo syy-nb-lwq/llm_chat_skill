@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from core.agent_base import BaseAgent
+from core.runtime.agent_base import BaseAgent
 
 
 class _FakeBase(BaseAgent):

@@ -14,7 +14,7 @@
 """
 import pytest
 
-from core.critic import ExecutionContext, TaskExecutionSummary
+from core.runtime.critic import ExecutionContext, TaskExecutionSummary
 
 
 def _ctx(**kw):
@@ -37,15 +37,15 @@ def _enable_self_evolution(monkeypatch):
     `self_evolution_enabled` 默认 False(且会被别的测试/per-request 接口改写),
     不显式打开的话 `evaluate()` 直接短路,断言必然失败。
     """
-    import core.critic as critic_mod
+    import core.runtime.critic as critic_mod
 
     monkeypatch.setattr(critic_mod, "get_self_evolution_enabled", lambda: True)
 
 
 @pytest.fixture
 def critic(tmp_path):
-    from core.critic import ExecutionCritic
-    from core.memory import MemoryStore
+    from core.runtime.critic import ExecutionCritic
+    from core.memory.memory import MemoryStore
 
     store = MemoryStore(base_path=tmp_path / "memory")
     return ExecutionCritic(store)
@@ -70,7 +70,7 @@ def test_store_heals_after_dir_deleted(tmp_path):
     """库被删 → 存储层自己建回来，且能继续写。"""
     import shutil
 
-    from core.memory import MemoryStore
+    from core.memory.memory import MemoryStore
 
     store = MemoryStore(base_path=tmp_path / "memory")
     shutil.rmtree(store.base, ignore_errors=True)

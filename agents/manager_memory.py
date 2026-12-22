@@ -8,8 +8,8 @@
 from typing import List
 
 from agents.manager_shared import _has_referential_marker
-from core.exception_policy import downgrade
-from core.profile_selfquery import is_profile_selfquery
+from core.policy.exception_policy import downgrade
+from core.memory.profile_selfquery import is_profile_selfquery
 
 
 class ManagerMemoryMixin:
@@ -79,9 +79,9 @@ class ManagerMemoryMixin:
     def _profile_selfquery_block(self, user_input: str) -> str:
         """自述型提问 → 全量画像清单；失败返回空（不影响规划）。"""
         try:
-            from core.memorykit import get_memory
+            from core.memory.memorykit import get_memory
 
-            from core.profile_selfquery import selfquery_block
+            from core.memory.profile_selfquery import selfquery_block
 
             return selfquery_block(user_input, get_memory().long_term)
         except Exception as exc:
@@ -93,7 +93,7 @@ class ManagerMemoryMixin:
     ) -> List[str]:
         """召回与本轮相关的画像片段；失败一律返回空（不影响规划）。"""
         try:
-            from core.memorykit import get_memory
+            from core.memory.memorykit import get_memory
 
             hits = await get_memory().long_term.recall(
                 user_input, intent=intent, limit=2
@@ -120,7 +120,7 @@ class ManagerMemoryMixin:
         不要再在它里面加逻辑（否则又多一条读路径）。
         """
         try:
-            from core.memorykit import get_memory
+            from core.memory.memorykit import get_memory
 
             return get_memory().long_term.profile_block()
         except Exception as exc:
@@ -142,7 +142,7 @@ class ManagerMemoryMixin:
         if not session_id or not _has_referential_marker(user_input):
             return []
         try:
-            from core.session_memory import get_session_memory_store
+            from core.memory.session_memory import get_session_memory_store
 
             store = get_session_memory_store()
             hits = store.search(session_id, user_input, limit=3)

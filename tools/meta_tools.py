@@ -37,7 +37,7 @@ from typing import Any, Dict, Optional
 
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 class CreateToolTool(Tool):
@@ -233,7 +233,7 @@ class CreateToolTool(Tool):
     def _audit_tool_event(self, event: str, proposal, *, extra: dict | None = None) -> None:
         """工具提案/发布写审计（写失败不影响业务）。"""
         try:
-            from core.audit import append_jsonl, current_identity, event as mk_event
+            from core.policy.audit import append_jsonl, current_identity, event as mk_event
 
             payload = mk_event(
                 event,
@@ -383,7 +383,7 @@ class ReportCapabilityGapTool(Tool):
 
     async def execute(self, need: str = "", tried: str = "",
                       blocked_by: str = "") -> ToolResult:
-        from core.tool_health import get_health_store
+        from core.policy.tool_health import get_health_store
 
         text = (need or "").strip()
         if not text:
@@ -431,7 +431,7 @@ class ToolHealthTool(Tool):
         )
 
     async def execute(self, only_unhealthy: bool = False) -> ToolResult:
-        from core.tool_health import get_health_store
+        from core.policy.tool_health import get_health_store
 
         store = get_health_store()
         items = store.unhealthy() if only_unhealthy else store.snapshot()
@@ -472,7 +472,7 @@ class RepairToolTool(Tool):
         )
 
     async def execute(self, tool_name: str = "") -> ToolResult:
-        from core.tool_repair import repair_tool
+        from core.policy.tool_repair import repair_tool
 
         name = (tool_name or "").strip()
         if not name:

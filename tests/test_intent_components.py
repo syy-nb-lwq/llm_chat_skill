@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from agents.intents import plan_from_label, recent_turns
 from agents.manager_types import IntentType, PlanResult
-from core.context import Context
-from core.intent_labels import IntentLabel
+from core.runtime.context import Context
+from core.intents.intent_labels import IntentLabel
 
 
 def test_plan_from_label_chitchat():

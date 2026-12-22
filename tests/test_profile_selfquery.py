@@ -16,7 +16,7 @@
 
 判定宁可漏不可误：误判会把用户背景塞进正常任务，诱导模型偏离。
 """
-from core.profile_selfquery import (
+from core.memory.profile_selfquery import (
     build_profile_list_block,
     is_profile_selfquery,
     selfquery_block,

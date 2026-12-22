@@ -6,22 +6,22 @@
 """
 import pytest
 
-from core.agentkit.brief import (
+from core.subagents.agentkit.brief import (
     STATUS_OK,
     BriefValidator,
     DelegationPlan,
     ReportPacket,
     TaskBrief,
 )
-from core.agentkit.context import (
+from core.subagents.agentkit.context import (
     SOURCE_BRIEF,
     SOURCE_MEMORY,
     SOURCE_TOOL,
     ContextAssembler,
     ContextBlock,
 )
-from core.agentkit.identity import AgentIdentity
-from core.agentkit.roles import (
+from core.subagents.agentkit.identity import AgentIdentity
+from core.subagents.agentkit.roles import (
     CAPABILITIES,
     Budget,
     Capability,
@@ -63,7 +63,7 @@ def test_identity_roundtrip():
 
 
 def test_identity_from_execution_context():
-    from core.identity import IdentityContext
+    from core.runtime.identity import IdentityContext
 
     ctx = IdentityContext(
         session_id="s9", execution_id="e9",
@@ -127,7 +127,7 @@ def test_role_registry_rejects_duplicate():
 
 
 def test_capability_matrix_covers_all_capabilities():
-    from core.agentkit.roles import ROLE_CAPABILITY_MATRIX
+    from core.subagents.agentkit.roles import ROLE_CAPABILITY_MATRIX
 
     for role, row in ROLE_CAPABILITY_MATRIX.items():
         missing = set(CAPABILITIES) - set(row)
@@ -306,7 +306,7 @@ def test_bundle_summary_and_to_dict():
 
 
 def test_declared_wiring_matches_reality():
-    """`core/agentkit/__init__.py` 的接线表是唯一真相，不能与实践漂移。
+    """`core/subagents/agentkit/__init__.py` 的接线表是唯一真相，不能与实践漂移。
 
     历史上这里写着"不接主链"，但 subagents 早就 import 了 roles/sources ——
     声明和实践各说各话，读者无法判断这是死代码还是地基。
@@ -319,13 +319,13 @@ def test_declared_wiring_matches_reality():
 
     # 主链 = 会被真实请求走到的代码（不是 tests）
     producers = [
-        root / "core" / "subagents.py",
+        root / "core" / "subagents" / "__init__.py",
         root / "tools" / "subagent_tool.py",
     ]
     actual = set()
     for path in producers:
         text = path.read_text(encoding="utf-8")
-        for m in re.finditer(r"core\.agentkit\.(\w+)", text):
+        for m in re.finditer(r"core\.subagents\.agentkit\.(\w+)", text):
             actual.add(m.group(1))
 
     # 声明的“主链直接 import”模块（与 __init__.py 的表格一致）
@@ -334,7 +334,7 @@ def test_declared_wiring_matches_reality():
 
     assert actual == declared, (
         f"接线实践 {sorted(actual)} 与包声明 {sorted(declared)} 不一致；"
-        "改主链 import 时必须同步更新 core/agentkit/__init__.py 的表格"
+        "改主链 import 时必须同步更新 core/subagents/agentkit/__init__.py 的表格"
     )
 
     # 契约层模块不得被主链直接 import

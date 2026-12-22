@@ -18,7 +18,7 @@ import os
 
 import pytest
 
-from core.workspace_paths import (
+from core.policy.workspace_paths import (
     ERR_RESERVED,
     WorkspacePathError,
     guard_write,
@@ -239,7 +239,7 @@ async def test_write_script_rejects_dirty_run_id(workspace, tmp_path):
 @pytest.mark.asyncio
 async def test_write_script_isolates_agents_in_same_session(workspace):
     """同会话两个 agent 存同名脚本，不能互相覆盖（而且是静默的）。"""
-    from core.exec_context import reset_exec_context, set_exec_context
+    from core.runtime.exec_context import reset_exec_context, set_exec_context
     from tools.script_writer import WriteScriptTool
 
     async def _save(agent: str) -> str:
@@ -263,7 +263,7 @@ async def test_write_script_isolates_agents_in_same_session(workspace):
 @pytest.mark.asyncio
 async def test_write_script_default_dir_has_agent_level(workspace):
     """默认落点 = `<会话scope>/<agent>`：会话层稳定，agent 层隔离。"""
-    from core.exec_context import reset_exec_context, set_exec_context
+    from core.runtime.exec_context import reset_exec_context, set_exec_context
     from tools.script_writer import WriteScriptTool
 
     tokens = set_exec_context(session_id="s1", agent_id="sub_9")

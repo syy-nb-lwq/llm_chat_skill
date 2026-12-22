@@ -130,7 +130,7 @@ def test_list_artifacts(artifact_client):
 # ============================================================
 
 def test_collect_artifacts_from_tool_results():
-    from core.agent import Agent
+    from core.runtime.agent import Agent
     from tools.base import ToolResult
 
     results = {
@@ -147,7 +147,7 @@ def test_collect_artifacts_from_tool_results():
 
 def test_collect_artifacts_dedupes():
     """同一个文件被两个工具都报了,只留一条。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
     from tools.base import ToolResult
 
     item = {"name": "x.txt", "path": "x.txt", "size": 1}
@@ -159,7 +159,7 @@ def test_collect_artifacts_dedupes():
 
 
 def test_collect_artifacts_tolerates_bad_shapes():
-    from core.agent import Agent
+    from core.runtime.agent import Agent
     from tools.base import ToolResult
 
     results = {

@@ -17,7 +17,7 @@ A4 拆分:共享 ContextVar / 小工具在 `agents/manager_shared.py`,L2 规划�
 """
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.agent_base import BaseAgent
+from core.runtime.agent_base import BaseAgent
 from agents.confirm import (
     confirm_constraint_block,
     confirm_resumes_pending,
@@ -43,16 +43,16 @@ from agents.manager_shared import (
 )
 from agents.manager_planning import ManagerPlanningMixin
 from agents.manager_memory import ManagerMemoryMixin
-from core.context import Context
-from core.memory import get_memory_store
-from core.semantic_memory import get_semantic_memory, SemanticMemoryStore
-from core.intent_labels import IntentLabel
-from core.llm_judge import IntentDecision, get_l1_classifier
-from core.intent_detector import (
+from core.runtime.context import Context
+from core.memory.memory import get_memory_store
+from core.memory.semantic_memory import get_semantic_memory, SemanticMemoryStore
+from core.intents.intent_labels import IntentLabel
+from core.intents.llm_judge import IntentDecision, get_l1_classifier
+from core.intents.intent_detector import (
     get_intent_detector,
 )
 from skills.manager import get_skill_store
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 #: 这些目录名只是"装东西的格子"，不是工程本身。兜底取证时沿着它们往上爬，
@@ -374,7 +374,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
 
         if not target:
             try:
-                from core.path_resolver import authorized_roots
+                from core.policy.path_resolver import authorized_roots
 
                 roots = authorized_roots()
                 workspace = [r for r in roots if r.name == "workspace"]

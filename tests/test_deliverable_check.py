@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from core.deliverable_check import check_answer
+from core.runtime.deliverable_check import check_answer
 
 
 @pytest.fixture
@@ -196,7 +196,7 @@ def test_execution_facts_block_lists_real_artifacts():
 
 def test_verify_deliverables_appends_note_on_failure():
     """工具失败 → 最终回答必须带失败说明（出口闸门）。"""
-    from core.agent_feedback import FeedbackMixin
+    from core.runtime.agent_feedback import FeedbackMixin
 
     class _Agent(FeedbackMixin):
         logger = _Logger()

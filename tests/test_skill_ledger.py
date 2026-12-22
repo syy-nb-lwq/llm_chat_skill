@@ -10,7 +10,7 @@
 - 被纠正过一次，就要多攒 2 次
 - 不同能力不能互相计数
 """
-from core.skill_ledger import (
+from core.skills.skill_ledger import (
     PROMOTE_MIN_EVIDENCE,
     CompetenceLedger,
     normalize_key,

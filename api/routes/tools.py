@@ -109,7 +109,7 @@ async def list_competences():
     这里回答的是「为什么还没有技能」：某一类事做过几次、还差几次、
     有没有被纠正过。没有这一层，界面只会显示「暂无技能」，看起来像坏了。
     """
-    from core.skill_ledger import PROMOTE_MIN_EVIDENCE, get_ledger
+    from core.skills.skill_ledger import PROMOTE_MIN_EVIDENCE, get_ledger
 
     ledger = get_ledger()
     items = []
@@ -142,7 +142,7 @@ async def list_competences():
 @require_auth
 async def forget_competence(key: str):
     """忘掉一条能力档案 —— 如果一类事其实不值得沉淀，别让它一直数着。"""
-    from core.skill_ledger import get_ledger
+    from core.skills.skill_ledger import get_ledger
 
     if not get_ledger().forget(key):
         raise HTTPException(status_code=404, detail=f"档案不存在: {key}")
@@ -152,7 +152,7 @@ async def forget_competence(key: str):
 @router.get("/api/tool-health")
 async def tool_health(only_unhealthy: bool = False):
     """工具健康度：真实调用记录算出来的成功率与最近错误。"""
-    from core.tool_health import get_health_store
+    from core.policy.tool_health import get_health_store
 
     store = get_health_store()
     items = store.unhealthy() if only_unhealthy else store.snapshot()
@@ -166,7 +166,7 @@ async def tool_health(only_unhealthy: bool = False):
 @router.get("/api/capability-gaps")
 async def capability_gaps(limit: int = 50):
     """能力缺口清单：agent 自己申报的"我缺什么"。"""
-    from core.tool_health import get_health_store
+    from core.policy.tool_health import get_health_store
 
     gaps = get_health_store().list_gaps(limit=limit)
     return {"count": len(gaps), "gaps": gaps}
@@ -176,7 +176,7 @@ async def capability_gaps(limit: int = 50):
 @require_auth
 async def trigger_tool_repair(tool_name: str):
     """手动触发一次工具自修复（只对 agent 造的工具有效）。"""
-    from core.tool_repair import repair_tool
+    from core.policy.tool_repair import repair_tool
 
     result = await repair_tool(tool_name)
     if not result.attempted:
@@ -186,7 +186,7 @@ async def trigger_tool_repair(tool_name: str):
 
 @router.get("/api/patches")
 async def list_patches():
-    from core.memory import get_memory_store
+    from core.memory.memory import get_memory_store
 
     store = get_memory_store()
     patches = store.get_pending_patches()
@@ -225,8 +225,8 @@ async def approve_patch(patch_id: str):
 
 async def _approve_patch_impl(patch_id: str):
     """人工审批补丁(M3-04:审批前跑新旧样例校验,不再盲目写盘)。"""
-    from core.memory import get_memory_store
-    from core.result_validator import ResultValidator
+    from core.memory.memory import get_memory_store
+    from core.runtime.result_validator import ResultValidator
     from skills.manager import get_skill_store
     from skills.validator import new_issues, split_issues, validate_skill
     from tools.hub import get_tool_hub
@@ -281,7 +281,7 @@ async def _approve_patch_impl(patch_id: str):
         )
         # 记进技能质量账本 —— 验收样例的历史通过率(docs/14 §2.4)
         try:
-            from core.skill_quality import get_skill_quality_store
+            from core.skills.skill_quality import get_skill_quality_store
 
             get_skill_quality_store().record_sample_run(
                 target_skill,
@@ -339,7 +339,7 @@ async def _approve_patch_impl(patch_id: str):
 @router.post("/api/patches/{patch_id}/reject")
 @require_auth
 async def reject_patch(patch_id: str):
-    from core.memory import get_memory_store
+    from core.memory.memory import get_memory_store
 
     if not config.self_evolution_enabled:
         raise HTTPException(status_code=403, detail="self evolution disabled")

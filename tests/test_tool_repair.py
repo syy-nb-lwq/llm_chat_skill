@@ -14,8 +14,8 @@ import json
 
 import pytest
 
-import core.tool_health as th
-import core.tool_repair as tr
+import core.policy.tool_health as th
+import core.policy.tool_repair as tr
 from tools.proposal import STATUS_PUBLISHED, ToolProposal, ToolProposalStore
 
 

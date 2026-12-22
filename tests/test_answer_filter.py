@@ -7,7 +7,7 @@ prompt 已禁止，这里是流式输出层的第二道防线。
 核心难点：token 是逐块推的，<tool_call> 会被切成 <tool + _call>，
 逐块独立判断会漏掉已经推出的前缀。所以过滤器必须跨 token 有状态。
 """
-from core.answer_filter import ToolCallFilter, filter_answer
+from core.runtime.answer_filter import ToolCallFilter, filter_answer
 
 
 def feed_all(tokens):

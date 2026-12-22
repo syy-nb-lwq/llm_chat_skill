@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.profile_llm import (  # noqa: E402  (要先补 sys.path)
+from core.memory.profile_llm import (  # noqa: E402  (要先补 sys.path)
     _extract_json,
     clean_recall_keys,
 )
@@ -172,8 +172,8 @@ async def main_async(argv: List[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    from core.semantic_memory import SemanticMemoryStore
-    from core.memory_db import PROFILE_MEMORY_TYPES
+    from core.memory.semantic_memory import SemanticMemoryStore
+    from core.memory.memory_db import PROFILE_MEMORY_TYPES
 
     store = SemanticMemoryStore()
     db = store.memory_db

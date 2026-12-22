@@ -13,7 +13,7 @@ import asyncio
 
 import pytest
 
-from core.exec_context import (
+from core.runtime.exec_context import (
     ExecContext,
     get_exec_context,
     reset_exec_context,
@@ -111,7 +111,7 @@ def test_run_dir_separates_agents_in_same_session(workspace):
 
 def test_run_dir_slugs_awkward_agent_ids():
     """返工 attempt 的 id 形如 `t0003@r2`，`@` 不能原样当目录名。"""
-    from core.exec_context import agent_dir_name
+    from core.runtime.exec_context import agent_dir_name
 
     assert agent_dir_name("t0003@r2") == "t0003_r2"
     assert agent_dir_name("t0003@r2") != agent_dir_name("t0003@r3")
@@ -119,7 +119,7 @@ def test_run_dir_slugs_awkward_agent_ids():
 
 def test_missing_agent_shares_main_dir():
     """没设 agent 的旧调用路径与显式 main 落同一目录（不改变既有行为）。"""
-    from core.exec_context import DEFAULT_AGENT_DIR, agent_dir_name
+    from core.runtime.exec_context import DEFAULT_AGENT_DIR, agent_dir_name
 
     assert DEFAULT_AGENT_DIR == "main"
     assert agent_dir_name("") == "main"
@@ -413,7 +413,7 @@ def test_skill_prompt_does_not_grow_linearly(monkeypatch):
 
 def test_memory_search_respects_scope(tmp_path):
     """scope 不再是死字段：按作用域过滤能真的隔开。"""
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     db = MemoryDB(db_path=tmp_path / "memories.db")
     db.add(type="context", content="用户偏好简洁的中文日报",
@@ -437,7 +437,7 @@ def test_semantic_memory_accepts_scope_filter(tmp_path):
     """门面层能按 scope 传下去（不传 = 不过滤，保持旧行为）。"""
     import inspect
 
-    from core.semantic_memory import SemanticMemoryStore
+    from core.memory.semantic_memory import SemanticMemoryStore
 
     sig = inspect.signature(SemanticMemoryStore.search)
     assert "scopes" in sig.parameters

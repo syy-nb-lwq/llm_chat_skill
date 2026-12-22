@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 
 from infra.logger import get_logger, redact_secrets
 from tools.base import ToolResult
-from core.events import (
+from core.runtime.events import (
     EV_ERROR,
     EV_TOOL_CALL,
     EV_TOOL_ERROR,

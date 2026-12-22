@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from core import events as ev_mod
+from core.runtime import events as ev_mod
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIRS = ["core", "agents", "tools", "skills", "api", "infra"]

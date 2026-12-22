@@ -18,7 +18,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from core.goal_runner import (
+from core.runtime.goal_runner import (
     STOP_BUDGET,
     STOP_CLARIFY,
     STOP_DISABLED,
@@ -448,7 +448,7 @@ async def test_events_are_emitted(monkeypatch):
 # ============================================================
 
 def test_is_only_preparatory():
-    from core.goal_runner import is_only_preparatory
+    from core.runtime.goal_runner import is_only_preparatory
 
     assert is_only_preparatory([{"type": "create_tool"}]) is True
     assert is_only_preparatory([{"type": "create_tool"}, {"type": "write_script"}]) is True
@@ -683,7 +683,7 @@ async def test_subagent_checks_gate_completion(monkeypatch, tmp_path):
     """
     import agents.learning as learning_mod
     import agents.manager as manager_mod
-    from core.agentkit.brief import AcceptanceCheck, TaskBrief
+    from core.subagents.agentkit.brief import AcceptanceCheck, TaskBrief
 
     target = tmp_path / "out.py"
 
@@ -720,7 +720,7 @@ async def test_subagent_checks_gate_completion(monkeypatch, tmp_path):
 async def test_subagent_checks_pass_marks_done(monkeypatch, tmp_path):
     import agents.learning as learning_mod
     import agents.manager as manager_mod
-    from core.agentkit.brief import AcceptanceCheck, TaskBrief
+    from core.subagents.agentkit.brief import AcceptanceCheck, TaskBrief
 
     target = tmp_path / "out.py"
 

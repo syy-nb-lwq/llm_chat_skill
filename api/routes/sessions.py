@@ -22,7 +22,7 @@ async def list_sessions():
     列表要让人认出"这条聊的是什么"，只给一个 `s-1795083884893-4fb3c78e`
     等于没给。
     """
-    from core.memorykit import get_memory
+    from core.memory.memorykit import get_memory
 
     rows = get_memory().short_term.list_sessions()
     return {
@@ -55,7 +55,7 @@ async def get_my_session_messages(request: Request, limit: int = 200):
     过滤放在 SQL 里（`from_seq`），不能取完再筛：reset 前消息一多，
     先 `LIMIT` 会把新消息挤出窗口，表现为"重置后新说的话也看不见"。
     """
-    from core.memorykit import get_memory
+    from core.memory.memorykit import get_memory
 
     session_id = _session_id_from_request(request)
     if not session_id:
@@ -91,7 +91,7 @@ async def get_session_messages(session_id: str, limit: int = 100):
     前端恢复对话用的是 `/api/session/messages`（那条按 reset 点过滤，
     因为界面要跟 Agent 记得的东西一致）。
     """
-    from core.memorykit import get_memory
+    from core.memory.memorykit import get_memory
 
     short_term = get_memory().short_term
     if not short_term.session_exists(session_id):
@@ -110,7 +110,7 @@ async def delete_session(session_id: str):
     上传的原始文件一并删掉 —— 它们在 `memory/uploads/<session>/` 下，
     只属于这条会话；会话没了，这些文件不会再被任何路径引用到。
     """
-    from core.memorykit import get_memory
+    from core.memory.memorykit import get_memory
 
     ok = get_memory().short_term.delete_session(session_id)
     # 清理排在 404 之前：`delete_session` 靠 session_messages 的删除行数判断

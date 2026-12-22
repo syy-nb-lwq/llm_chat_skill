@@ -168,8 +168,8 @@ async def test_manager_does_not_hijack_plain_chitchat(monkeypatch):
     from agents.manager import ManagerAgent
 
     async def _fake_l1(self, user_input, context=None):
-        from core.llm_judge import IntentDecision
-        from core.intent_labels import IntentLabel
+        from core.intents.llm_judge import IntentDecision
+        from core.intents.intent_labels import IntentLabel
         from agents.manager_types import IntentType, PlanResult
 
         return (

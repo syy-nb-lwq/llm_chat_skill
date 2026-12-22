@@ -5,8 +5,8 @@
 """
 import pytest
 
-from core.agentkit.roles import RoleRegistry, default_roles
-from core.delegation import (
+from core.subagents.agentkit.roles import RoleRegistry, default_roles
+from core.runtime.delegation import (
     KIND_NONE,
     KIND_PARALLEL,
     KIND_SPECIALIST,

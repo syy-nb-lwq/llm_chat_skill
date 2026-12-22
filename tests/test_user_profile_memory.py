@@ -8,14 +8,14 @@
 """
 import pytest
 
-from core.memory_db import PROFILE_MEMORY_TYPES, MemoryDB
-from core.memory_writer import (
+from core.memory.memory_db import PROFILE_MEMORY_TYPES, MemoryDB
+from core.memory.memory_writer import (
     MIN_CONFIDENCE,
     MemoryWriter,
     extract_candidates,
     find_sensitive,
 )
-from core.semantic_memory import SemanticMemoryStore
+from core.memory.semantic_memory import SemanticMemoryStore
 from infra.embedding import MockEmbedding
 
 
@@ -295,7 +295,7 @@ async def test_agent_digests_turn_into_memory(monkeypatch):
     """
     import asyncio
 
-    from core import agent as agent_mod
+    from core.runtime import agent as agent_mod
 
     digested = []
 
@@ -308,7 +308,7 @@ async def test_agent_digests_turn_into_memory(monkeypatch):
             return None
 
     monkeypatch.setattr(
-        "core.memory_writer.get_memory_writer", lambda: _FakeWriter()
+        "core.memory.memory_writer.get_memory_writer", lambda: _FakeWriter()
     )
 
     agent = agent_mod.Agent(session_id="s1")
@@ -326,7 +326,7 @@ async def test_agent_writes_explicit_remember_immediately(monkeypatch):
     """「记住…」不等窗口攒满 —— 用户要的就是这一句被记住。"""
     import asyncio
 
-    from core import agent as agent_mod
+    from core.runtime import agent as agent_mod
 
     calls = []
 
@@ -339,7 +339,7 @@ async def test_agent_writes_explicit_remember_immediately(monkeypatch):
             raise AssertionError("显式记住不该等归纳")
 
     monkeypatch.setattr(
-        "core.memory_writer.get_memory_writer", lambda: _FakeWriter()
+        "core.memory.memory_writer.get_memory_writer", lambda: _FakeWriter()
     )
 
     agent = agent_mod.Agent(session_id="s1")
@@ -349,7 +349,7 @@ async def test_agent_writes_explicit_remember_immediately(monkeypatch):
 
 
 def test_agent_skips_memory_write_when_disabled(monkeypatch):
-    from core import agent as agent_mod
+    from core.runtime import agent as agent_mod
     from infra.config import config
 
     monkeypatch.setattr(config, "semantic_memory_enabled", False)
@@ -360,7 +360,7 @@ def test_agent_skips_memory_write_when_disabled(monkeypatch):
             calls.append(user_input)
 
     monkeypatch.setattr(
-        "core.memory_writer.get_memory_writer", lambda: _FakeWriter()
+        "core.memory.memory_writer.get_memory_writer", lambda: _FakeWriter()
     )
     agent = agent_mod.Agent(session_id="s1")
     assert agent.persist_memory is False
@@ -414,7 +414,7 @@ def _seed(store):
 def test_api_list_memories(client, monkeypatch, store):
     _seed(store)
     monkeypatch.setattr(
-        "core.semantic_memory.get_semantic_memory", lambda: store
+        "core.memory.semantic_memory.get_semantic_memory", lambda: store
     )
     r = client.get("/api/memories")
     assert r.status_code == 200
@@ -431,7 +431,7 @@ def test_api_list_memories(client, monkeypatch, store):
 def test_api_forget_memory(client, monkeypatch, store):
     entry = _seed(store)
     monkeypatch.setattr(
-        "core.semantic_memory.get_semantic_memory", lambda: store
+        "core.memory.semantic_memory.get_semantic_memory", lambda: store
     )
     r = client.delete(f"/api/memories/{entry.id}")
     assert r.status_code == 200
@@ -443,7 +443,7 @@ def test_api_forget_memory(client, monkeypatch, store):
 
 def test_api_forget_unknown_memory(client, monkeypatch, store):
     monkeypatch.setattr(
-        "core.semantic_memory.get_semantic_memory", lambda: store
+        "core.memory.semantic_memory.get_semantic_memory", lambda: store
     )
     r = client.delete("/api/memories/not-exist")
     assert r.status_code == 404
@@ -535,7 +535,7 @@ def test_scoped_entry_falls_back_to_tag(store, db):
 @pytest.mark.asyncio
 async def test_writer_persists_applies_to(writer, db):
     """写入侧必须把限定名落进 metadata + tags，否则注入侧无从过滤。"""
-    import core.memory_writer as mw
+    import core.memory.memory_writer as mw
 
     cand = mw.MemoryCandidate(
         type="preference",
@@ -563,7 +563,7 @@ async def test_writer_persists_evidence_turns(writer, db):
     一条综合出来的结论和一条从单句抠出来的结论在界面上完全一样，
     用户没法判断该不该信。
     """
-    import core.memory_writer as mw
+    import core.memory.memory_writer as mw
 
     cand = mw.MemoryCandidate(
         type="preference",

@@ -5,11 +5,11 @@ from unittest.mock import patch
 
 import pytest
 
-from core.memory import (
+from core.memory.memory import (
     MemoryStore,
     SkillPatch,
 )
-from core.critic import (
+from core.runtime.critic import (
     ExecutionCritic,
     ExecutionContext,
     TaskExecutionSummary,
@@ -29,7 +29,7 @@ def temp_mem_dir():
 @pytest.fixture
 def mem_store(temp_mem_dir):
     # Mock config.feature flag to avoid loading real .env
-    with patch("core.memory.get_self_evolution_enabled", return_value=True):
+    with patch("core.memory.memory.get_self_evolution_enabled", return_value=True):
         store = MemoryStore(base_path=temp_mem_dir)
         yield store
 
@@ -194,8 +194,8 @@ def test_capacity_enforce(mem_store):
 @pytest.mark.asyncio
 async def test_critic_disabled(temp_mem_dir):
     """feature flag 关闭时直接返回"""
-    with patch("core.critic.get_self_evolution_enabled", return_value=False):
-        with patch("core.memory.get_self_evolution_enabled", return_value=False):
+    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=False):
+        with patch("core.memory.memory.get_self_evolution_enabled", return_value=False):
             critic = ExecutionCritic(MemoryStore(base_path=temp_mem_dir))
             context = ExecutionContext(
                 trace_id="t001",
@@ -212,7 +212,7 @@ async def test_critic_disabled(temp_mem_dir):
 @pytest.mark.asyncio
 async def test_critic_all_success(mem_store, temp_mem_dir):
     """全部成功时记录成功路径"""
-    with patch("core.critic.get_self_evolution_enabled", return_value=True):
+    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         context = ExecutionContext(
             trace_id="critic_001",
@@ -232,7 +232,7 @@ async def test_critic_all_success(mem_store, temp_mem_dir):
 @pytest.mark.asyncio
 async def test_critic_partial_failure(mem_store):
     """部分失败时记录失败"""
-    with patch("core.critic.get_self_evolution_enabled", return_value=True):
+    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         context = ExecutionContext(
             trace_id="critic_002",
@@ -254,7 +254,7 @@ async def test_critic_partial_failure(mem_store):
 @pytest.mark.asyncio
 async def test_critic_high_confidence_auto_approve(mem_store):
     """高置信度建议自动生效 - 部分失败场景"""
-    with patch("core.critic.get_self_evolution_enabled", return_value=True):
+    with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
         critic = ExecutionCritic(memory_store=mem_store)
         context = ExecutionContext(
             trace_id="critic_003",
@@ -309,8 +309,8 @@ def test_get_self_evolution_enabled_mock():
 @pytest.mark.asyncio
 async def test_memory_and_critic_integration(temp_mem_dir):
     """MemoryStore + ExecutionCritic 端到端集成"""
-    with patch("core.memory.get_self_evolution_enabled", return_value=True):
-        with patch("core.critic.get_self_evolution_enabled", return_value=True):
+    with patch("core.memory.memory.get_self_evolution_enabled", return_value=True):
+        with patch("core.runtime.critic.get_self_evolution_enabled", return_value=True):
             store = MemoryStore(base_path=temp_mem_dir)
             critic = ExecutionCritic(memory_store=store)
 

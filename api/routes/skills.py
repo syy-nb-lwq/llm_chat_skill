@@ -20,7 +20,7 @@ async def list_skills():
     skills = store.list_all_skills(include_demoted=True)
     qualities = {}
     try:
-        from core.skill_quality import get_skill_quality_store
+        from core.skills.skill_quality import get_skill_quality_store
 
         qualities = {
             name: q.to_dict() for name, q in get_skill_quality_store().all().items()
@@ -55,7 +55,7 @@ async def list_skills():
 @router.get("/api/skills/quality")
 async def list_skill_quality():
     """技能质量台账 —— 每个技能的通过率与降级状态(docs/14 §2.4)。"""
-    from core.skill_quality import get_skill_quality_store
+    from core.skills.skill_quality import get_skill_quality_store
 
     store = get_skill_quality_store()
     qualities = store.all()
@@ -176,7 +176,7 @@ async def confirm_teaching(session_id: str = "default"):
 @router.get("/api/skill-drafts")
 async def list_skill_drafts():
     """列出待批准的方法论草稿。"""
-    from core.skill_harvest import get_draft_store
+    from core.skills.skill_harvest import get_draft_store
 
     drafts = get_draft_store().list()
     return {"count": len(drafts), "drafts": drafts}
@@ -186,7 +186,7 @@ async def list_skill_drafts():
 @require_auth
 async def approve_skill_draft(draft_id: str):
     """批准一个方法论草稿 → 进技能库并激活（planner 立刻能看到）。"""
-    from core.skill_harvest import approve_draft
+    from core.skills.skill_harvest import approve_draft
 
     ok, msg = approve_draft(draft_id)
     if not ok:
@@ -198,7 +198,7 @@ async def approve_skill_draft(draft_id: str):
 @require_auth
 async def delete_skill_draft(draft_id: str):
     """丢弃一个方法论草稿。"""
-    from core.skill_harvest import get_draft_store
+    from core.skills.skill_harvest import get_draft_store
 
     if not get_draft_store().delete(draft_id):
         raise HTTPException(status_code=404, detail=f"草稿不存在: {draft_id}")

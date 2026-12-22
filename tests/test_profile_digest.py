@@ -11,8 +11,8 @@ import json
 
 import pytest
 
-from core.digest_window import DigestWindow
-from core.profile_digest import (
+from core.memory.digest_window import DigestWindow
+from core.memory.profile_digest import (
     build_transcript,
     strip_attachments,
     digest_with_llm,

@@ -22,7 +22,7 @@
 """
 import pytest
 
-from core.profile_llm import (
+from core.memory.profile_llm import (
     ALLOWED_TYPES,
     MAX_FACTS_PER_TURN,
     MIN_CONFIDENCE,

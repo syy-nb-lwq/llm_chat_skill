@@ -7,9 +7,9 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from infra.logger import get_logger
 from tools.base import Tool, ToolResult, ToolSchema
 from tools.sources.base import SourceType, ToolSource, ToolSourceBase
-from core.events import EV_TOOL_CALL, EV_TOOL_RESULT
+from core.runtime.events import EV_TOOL_CALL, EV_TOOL_RESULT
 from tools.validation import validate_params
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 @dataclass
@@ -232,7 +232,7 @@ class ToolHub:
             # owner 没落下来就无法判定，宁可放行也不要误伤已有工具
             return True
         try:
-            from core.exec_context import current_agent_id
+            from core.runtime.exec_context import current_agent_id
 
             agent_id = current_agent_id()
         except Exception:
@@ -254,7 +254,7 @@ class ToolHub:
         """
         import time as _time
 
-        from core.tool_health import get_health_store
+        from core.policy.tool_health import get_health_store
 
         started = _time.perf_counter()
         known = tool_name in self._tools

@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from core.intent_labels import (
+from core.intents.intent_labels import (
     INTENT_RESULT_SCHEMA,
     LABEL_DEFINITIONS,
     IntentLabel,
@@ -20,7 +20,7 @@ from core.intent_labels import (
     build_system_prompt,
     parse_label,
 )
-from core.llm_judge import IntentDecision, L1Classifier
+from core.intents.llm_judge import IntentDecision, L1Classifier
 
 
 # ===== 闭集自洽性 =====
@@ -112,7 +112,7 @@ def _patch_llm(monkeypatch, responses):
     # BaseAgent.__init__ 里 `from infra.llm import get_llm_client`,
     # 该名字绑定在 core.agent_base 模块里。要同时 patch 两边。
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: fake)
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
     from infra import llm as _llm_mod
     _llm_mod._llm_client = None
     return fake
@@ -209,7 +209,7 @@ def test_guard_does_not_decide_any_intent():
     "看起来明显"不是判据:真机基线里规则正是靠"看起来明显"
     把 10 条判错的。
     """
-    from core.intent_detector import IntentDetector
+    from core.intents.intent_detector import IntentDetector
 
     d = IntentDetector()
     for text in ("你好", "列出所有技能", "以后做日报就按三段式来",
@@ -221,7 +221,7 @@ def test_guard_does_not_decide_any_intent():
 
 
 def test_guard_only_decides_empty_input():
-    from core.intent_detector import IntentDetector
+    from core.intents.intent_detector import IntentDetector
 
     r = IntentDetector().detect("   ")
     assert r.label is IntentLabel.CLARIFY

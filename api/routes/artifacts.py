@@ -14,7 +14,7 @@ from infra.paths import MEMORY_DIR
 
 logger = get_logger()
 
-from core.workspace_paths import ERR_RESERVED, WorkspacePathError, guard_write, within
+from core.policy.workspace_paths import ERR_RESERVED, WorkspacePathError, guard_write, within
 
 router = APIRouter()
 

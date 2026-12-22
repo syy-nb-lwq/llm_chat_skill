@@ -12,7 +12,7 @@
 import asyncio
 import time
 
-from core.agent import Agent
+from core.runtime.agent import Agent
 
 
 class _FakeLLM:
@@ -30,7 +30,7 @@ def _agent(monkeypatch):
     from infra import llm as llm_mod
 
     fake = _FakeLLM()
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: fake)
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
     llm_mod._llm_client = None
     return Agent(persist_session=False)
@@ -111,7 +111,7 @@ async def test_flush_background_does_not_spin_on_finished_tasks(monkeypatch):
 
 async def test_correction_waits_for_background_before_revoke(monkeypatch, tmp_path):
     """纠正重评要等上一轮 critic 落账，再撤销成功记录 —— 顺序反了就撤不掉。"""
-    from core.memory import MemoryStore
+    from core.memory.memory import MemoryStore
 
     agent = _agent(monkeypatch)
     store = MemoryStore(base_path=tmp_path / "mem")
@@ -150,7 +150,7 @@ async def test_correction_waits_for_background_before_revoke(monkeypatch, tmp_pa
 async def test_persist_turn_does_not_queue_heavy_work(monkeypatch):
     """_persist_turn 只往后台挂，不往 pending_async 里塞（那里会被 await）。"""
     from agents.manager import IntentType, PlanResult
-    from core.turn_context import TurnContext
+    from core.runtime.turn_context import TurnContext
 
     agent = _agent(monkeypatch)
     monkeypatch.setattr(agent, "_repair_tools", _noop)

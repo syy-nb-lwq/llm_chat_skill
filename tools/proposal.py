@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from infra.logger import get_logger
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 from infra.paths import MEMORY_DIR
 
 
@@ -201,7 +201,7 @@ class ToolProposal:
         # owner 缺省时从当前执行上下文补（谁在造就是谁的）
         if not self.owner_agent_id:
             try:
-                from core.exec_context import get_exec_context
+                from core.runtime.exec_context import get_exec_context
 
                 ctx = get_exec_context()
                 self.owner_agent_id = ctx.agent_id or ""
@@ -588,7 +588,7 @@ def materialize_code(proposal: ToolProposal) -> str:
     目录用 `tools/`，避免和用户自己的脚本混在一起。
     """
     from tools.script_writer import workspace_dir
-    from core.workspace_paths import WorkspacePathError, guard_write
+    from core.policy.workspace_paths import WorkspacePathError, guard_write
 
     rel = f"tools/{proposal.name}.py"
     try:

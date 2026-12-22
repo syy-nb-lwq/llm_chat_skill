@@ -202,7 +202,7 @@ def test_session_messages_empty_for_new_session(client):
 
 def test_session_messages_returns_saved_history(client):
     """存进去的消息要能取回来。"""
-    from core.session_memory import get_session_memory_store
+    from core.memory.session_memory import get_session_memory_store
 
     store = get_session_memory_store()
     sid = "s-history-1"
@@ -219,7 +219,7 @@ def test_session_messages_returns_saved_history(client):
 
 def test_session_messages_scoped_to_given_session(client):
     """按 session_id 取消息 —— 别的会话的内容不该混进来。"""
-    from core.session_memory import get_session_memory_store
+    from core.memory.session_memory import get_session_memory_store
 
     store = get_session_memory_store()
     store.append_message("s-history-2", "user", "别的会话内容", turn_id="t1")

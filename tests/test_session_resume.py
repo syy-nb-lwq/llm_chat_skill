@@ -7,12 +7,12 @@
 """
 import pytest
 
-from core.session_memory import SessionMemoryStore
+from core.memory.session_memory import SessionMemoryStore
 
 
 @pytest.fixture
 def patched_store(monkeypatch, tmp_path):
-    import core.session_memory as sm_mod
+    import core.memory.session_memory as sm_mod
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     monkeypatch.setattr(sm_mod, "get_session_memory_store", lambda: store)
@@ -21,7 +21,7 @@ def patched_store(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_init_resumes_existing_session(patched_store):
-    from core.session import SessionManager
+    from core.runtime.session import SessionManager
 
     mgr = SessionManager()
     first = await mgr.issue_identity("conn-1")
@@ -39,7 +39,7 @@ async def test_init_resumes_existing_session(patched_store):
 @pytest.mark.asyncio
 async def test_init_without_session_id_creates_new(patched_store):
     """不带 session_id → 新建会话。"""
-    from core.session import SessionManager
+    from core.runtime.session import SessionManager
 
     mgr = SessionManager()
     ident = await mgr.issue_identity("conn-1")
@@ -49,8 +49,8 @@ async def test_init_without_session_id_creates_new(patched_store):
 @pytest.mark.asyncio
 async def test_session_content_survives_new_manager(patched_store):
     """换一个 SessionManager(相当于进程重启)后,内容仍在。"""
-    from core.session import SessionManager
-    from core.agent import Agent
+    from core.runtime.session import SessionManager
+    from core.runtime.agent import Agent
 
     mgr1 = SessionManager()
     ident = await mgr1.issue_identity("conn-1")
@@ -74,8 +74,8 @@ async def test_session_content_survives_new_manager(patched_store):
 @pytest.mark.asyncio
 async def test_agent_restores_only_recent_window(patched_store):
     """恢复只装最近 N 条,更早的靠摘要/检索。"""
-    from core.agent import Agent
-    from core.session_config import session_restore_limit
+    from core.runtime.agent import Agent
+    from core.runtime.session_config import session_restore_limit
 
     agent = Agent(session_id="s-window", persist_session=True)
     for i in range(30):

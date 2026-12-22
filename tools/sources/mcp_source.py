@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from tools.base import ToolParam, ToolResult, ToolSchema
 from tools.sources.base import SourceType, ToolSource, ToolSourceBase
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 def parse_server_command(server_path: str) -> List[str]:
@@ -99,7 +99,7 @@ def prepare_path_params(tool_name: str, params: Dict[str, Any]) -> tuple:
     if not isinstance(params, dict):
         return params, []
 
-    from core.path_resolver import resolve_input, resolve_target
+    from core.policy.path_resolver import resolve_input, resolve_target
 
     is_write = any(h in tool_name.lower() for h in _WRITE_TOOL_HINTS)
     out: Dict[str, Any] = dict(params)

@@ -9,8 +9,8 @@ mixin 模块也要用它们，反向 import `manager.py` 会成环。
 from typing import Any, Dict, List, Optional
 from contextvars import ContextVar
 
-from core.intent_labels import IntentLabel
-from core.llm_judge import IntentDecision
+from core.intents.intent_labels import IntentLabel
+from core.intents.llm_judge import IntentDecision
 
 #: 当前这一轮正在规划的输入（用于技能召回）。
 #:

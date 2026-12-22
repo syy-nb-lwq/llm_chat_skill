@@ -34,8 +34,8 @@ from typing import List, Optional
 
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
-from core.workspace_paths import WorkspacePathError, guard_write, real
+from core.policy.exception_policy import downgrade
+from core.policy.workspace_paths import WorkspacePathError, guard_write, real
 from infra.paths import REPO_ROOT
 
 
@@ -74,7 +74,7 @@ def _authorized_roots() -> List[Path]:
     except Exception as exc:
         downgrade(exc, where='tools/artifact_publish.py')
     try:
-        from core.workspace_view import _mcp_dirs
+        from core.policy.workspace_view import _mcp_dirs
 
         for d in _mcp_dirs():
             try:

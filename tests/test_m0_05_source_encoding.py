@@ -92,7 +92,7 @@ def test_logger_stream_handler_consumes_utf8_stream(monkeypatch):
 @pytest.fixture
 def mem_db(tmp_path):
     """构造一个隔离在 tmp_path 的 MemoryDB 实例。"""
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     db_path = tmp_path / "memory.db"
     return MemoryDB(db_path=db_path)

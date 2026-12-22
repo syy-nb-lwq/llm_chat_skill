@@ -59,7 +59,7 @@ def live_enabled(request):
 @pytest.fixture(scope="session")
 def session_db_store(tmp_path_factory):
     """整个测试会话共用一个临时会话库(避免每个测试都建一次 SQLite 文件)。"""
-    from core.session_memory import SessionMemoryStore
+    from core.memory.session_memory import SessionMemoryStore
 
     return SessionMemoryStore(
         db_path=tmp_path_factory.mktemp("sessions") / "sessions.db"
@@ -73,7 +73,7 @@ def long_term_db(tmp_path_factory):
     不隔离的话,跑测试会往真实的 `memory/semantic_memory.db` 里写画像数据 ——
     这跟生产库混在一起,而且会让"用户记住了什么"变得不可解释。
     """
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     return MemoryDB(db_path=tmp_path_factory.mktemp("long_term") / "semantic_memory.db")
 
@@ -94,7 +94,7 @@ def mem_store_base(tmp_path_factory):
 #: 这里在会话开始时留一份原函数,每个测试之后强制还原,
 #: 让"永久改写全局"这类污染不再可能藏得住。
 def _capture_global_getters():
-    import core.agent_base as cab
+    import core.runtime.agent_base as cab
     import infra.llm as llm_mod
 
     return {
@@ -163,7 +163,7 @@ def mem_store(tmp_path):
     `memory/successes` —— 那些是生产数据,被测试污染就没法看了。
     用 `tmp_path`(函数级)而不是 session 级目录,否则测试之间会互相累积。
     """
-    from core.memory import MemoryStore
+    from core.memory.memory import MemoryStore
 
     return MemoryStore(base_path=tmp_path / "mem")
 
@@ -181,8 +181,8 @@ def stub_intent(monkeypatch):
         stub_intent("task", confidence=0.4)
     """
     from agents import manager as mgr_mod
-    from core.intent_labels import IntentLabel
-    from core.llm_judge import IntentDecision
+    from core.intents.intent_labels import IntentLabel
+    from core.intents.llm_judge import IntentDecision
 
     def _apply(label: str, confidence: float = 0.95, reason: str = "stub",
                slots=None, needs_clarify=False):
@@ -212,15 +212,15 @@ def reset_singletons(monkeypatch, session_db_store, long_term_db, mem_store_base
     from tools.hub import reset_tool_hub
     from tools.base import reset_tool_registry
     from agents import teaching_session as ts_mod
-    from core import session_memory as sm_mod
-    from core import memory_db as mdb_mod
-    from core import semantic_memory as sem_mod
-    from core import memory_writer as mw_mod
-    from core import memory as mem_mod
-    from core import skill_quality as sq_mod
-    from core.memorykit import reset_memory
-    from core.llm_judge import reset_l1_classifier
-    from core.clarifier import reset_clarifier
+    from core.memory import session_memory as sm_mod
+    from core.memory import memory_db as mdb_mod
+    from core.memory import semantic_memory as sem_mod
+    from core.memory import memory_writer as mw_mod
+    from core.memory import memory as mem_mod
+    from core.skills import skill_quality as sq_mod
+    from core.memory.memorykit import reset_memory
+    from core.intents.llm_judge import reset_l1_classifier
+    from core.intents.clarifier import reset_clarifier
     from infra.config import config as config_mod
 
     # ===== 测试不该受开发者本地 `.env` 影响 =====
@@ -259,8 +259,8 @@ def reset_singletons(monkeypatch, session_db_store, long_term_db, mem_store_base
     _store = mem_mod.MemoryStore(base_path=mem_store_base / "shared")
     monkeypatch.setattr(mem_mod, "_memory_store", _store)
     # `from core.memory import get_memory_store` 是直接导入,引用点要单独指回来
-    monkeypatch.setattr("core.critic.get_memory_store", lambda: mem_mod.get_memory_store())
-    monkeypatch.setattr("core.agent.get_memory_store", lambda: mem_mod.get_memory_store())
+    monkeypatch.setattr("core.runtime.critic.get_memory_store", lambda: mem_mod.get_memory_store())
+    monkeypatch.setattr("core.runtime.agent.get_memory_store", lambda: mem_mod.get_memory_store())
 
     # 技能质量账本(docs/14 A-07)也要隔离:
     # 不隔离的话,测试产生的"技能通过率"会写进真实的 memory/skills/quality.jsonl,
@@ -272,7 +272,7 @@ def reset_singletons(monkeypatch, session_db_store, long_term_db, mem_store_base
     # TraceRecorder 也指向临时目录 ——
     # 否则测试会往真实的 memory/audit/traces.jsonl 里灌垃圾,
     # 生产的观测数据就不可信了。
-    from core import trace as trace_mod
+    from core.runtime import trace as trace_mod
 
     trace_mod.reset_trace_recorder()
     monkeypatch.setattr(
@@ -337,7 +337,7 @@ def _isolate_tool_health(tmp_path, monkeypatch):
 
     和 `mem_store` 那个 fixture 是同一个道理：**测试不许碰真实数据目录**。
     """
-    import core.tool_health as th
+    import core.policy.tool_health as th
 
     store = th.ToolHealthStore(base_path=tmp_path / "tool_health")
     monkeypatch.setattr(th, "_store", store)
@@ -354,7 +354,7 @@ def _offline_profile_extractor(monkeypatch):
 
     这里换成旧的规则抽取器，语义与这些测试当年编写时一致。
     """
-    import core.memory_writer as mw
+    import core.memory.memory_writer as mw
 
     async def _stub(text, context=""):
         return mw.extract_candidates(text)
@@ -368,7 +368,7 @@ def _offline_profile_extractor(monkeypatch):
         这里不做跨轮合并 —— 跨轮校验本身由 `tests/test_profile_digest.py`
         直接测 `validate_digest`，不依赖 LLM。
         """
-        from core.memory_writer import MemoryCandidate
+        from core.memory.memory_writer import MemoryCandidate
 
         out = []
         for turn in turns:
@@ -391,7 +391,7 @@ def _offline_profile_extractor(monkeypatch):
 
     # 测试里把窗口缩到 1 轮：绝大多数用例只跑一两轮，
     # 让它们等攒满 6 轮才沉淀，等于把记忆写入从这些用例里删掉了。
-    import core.digest_window as dw
+    import core.memory.digest_window as dw
 
     real_window_for = dw.window_for
     monkeypatch.setattr(

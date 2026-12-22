@@ -147,7 +147,7 @@ class SkillStore:
         记账失败时返回空集合 —— 绝不能因为账本挂了就把所有技能都禁用掉。
         """
         try:
-            from core.skill_quality import get_skill_quality_store
+            from core.skills.skill_quality import get_skill_quality_store
 
             return set(get_skill_quality_store().demoted_skills())
         except Exception as exc:

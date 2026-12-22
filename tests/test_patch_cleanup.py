@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import json
 
-from core.memory import MemoryStore, SkillPatch
-from core.patch_maintenance import prune, scan
+from core.memory.memory import MemoryStore, SkillPatch
+from core.skills.patch_maintenance import prune, scan
 
 
 def _patch(

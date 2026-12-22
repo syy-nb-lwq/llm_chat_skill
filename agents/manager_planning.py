@@ -26,9 +26,9 @@ from agents.prompts import (
     workspace_block,
 )
 from agents.confirm import clip_head_tail
-from core.context import Context
-from core.exception_policy import downgrade
-from core.llm_judge import IntentDecision
+from core.runtime.context import Context
+from core.policy.exception_policy import downgrade
+from core.intents.llm_judge import IntentDecision
 from skills.manager import Skill
 
 

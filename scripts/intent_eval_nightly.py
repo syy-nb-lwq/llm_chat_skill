@@ -32,8 +32,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 # 报告工具:日志刷屏会盖住混淆矩阵,默认只留警告
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 
-from core.intent_detector import IntentDetector  # noqa: E402
-from core.intent_labels import IntentLabel  # noqa: E402
+from core.intents.intent_detector import IntentDetector  # noqa: E402
+from core.intents.intent_labels import IntentLabel  # noqa: E402
 
 EVAL_FILE = ROOT / "tests" / "data" / "intent_eval.jsonl"
 HOLDOUT_FILES = [
@@ -154,7 +154,7 @@ async def run_l1_channel(cases, pace: float = 0.0, unavailable_retries: int = 2)
     基线跑到一半全是 `unavailable` —— 那不是模型判错,是网络抖。
     `unavailable_retries`:调用彻底失败后再试几次,仍失败才算这条没判出来。
     """
-    from core.llm_judge import L1Classifier
+    from core.intents.llm_judge import L1Classifier
 
     classifier = L1Classifier()
     pairs = []

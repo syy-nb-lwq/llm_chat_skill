@@ -11,7 +11,7 @@
 """
 from typing import TYPE_CHECKING
 
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 from tools.hub import register_hub_bootstrap
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型检查

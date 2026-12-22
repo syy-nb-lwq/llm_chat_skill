@@ -1,7 +1,7 @@
 """Soul 身份系统单元测试"""
 from pathlib import Path
 
-from core.soul import Soul, SoulLoader, get_soul_loader, reset_soul_loader
+from core.runtime.soul import Soul, SoulLoader, get_soul_loader, reset_soul_loader
 
 
 class TestSoul:

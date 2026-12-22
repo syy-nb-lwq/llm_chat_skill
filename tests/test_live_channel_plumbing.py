@@ -119,7 +119,7 @@ def test_global_llm_getters_are_not_polluted():
     症状极其隐蔽 —— 测试全绿,但"真 LLM 通道"从来没被执行过,
     改坏了解析逻辑也发现不了。
     """
-    import core.agent_base as cab
+    import core.runtime.agent_base as cab
     import infra.llm as llm_mod
 
     for module, name in ((llm_mod, "get_llm_client"), (cab, "get_llm_client")):
@@ -139,7 +139,7 @@ def test_global_llm_getters_are_not_polluted():
 @pytest.mark.asyncio
 async def test_l1_classifier_full_http_path(provider_at, mock_llm):
     """L1 分类器走完整条网络链路。"""
-    from core.llm_judge import L1Classifier
+    from core.intents.llm_judge import L1Classifier
 
     decision = await L1Classifier().classify("你好")
 
@@ -160,7 +160,7 @@ async def test_l1_classifier_full_http_path(provider_at, mock_llm):
 @pytest.mark.asyncio
 async def test_l1_classifier_degrades_on_bad_output(provider_at):
     """模型返回垃圾 → 降级(None),不抛异常、不拖垮链路。"""
-    from core.llm_judge import L1Classifier
+    from core.intents.llm_judge import L1Classifier
 
     def garbage(messages, payload):
         return "这不是 JSON,是一句闲聊"
@@ -193,7 +193,7 @@ async def test_l1_classifier_degrades_on_bad_output(provider_at):
 @pytest.mark.asyncio
 async def test_l1_eval_channel_computes_metrics(provider_at):
     """评估集上的准确率/易混对指标能被真正算出来。"""
-    from core.llm_judge import L1Classifier
+    from core.intents.llm_judge import L1Classifier
 
     classifier = L1Classifier()
     correct = 0

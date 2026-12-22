@@ -8,11 +8,11 @@ import asyncio
 
 import pytest
 
-from core.agentkit.brief import (
+from core.subagents.agentkit.brief import (
     STATUS_BLOCKED, STATUS_FAILED, STATUS_OK, ReportPacket,
 )
-from core.agentkit.messaging import MessageKind, MessageRejected
-from core.agentkit.runtime import CollaborationSession
+from core.subagents.agentkit.messaging import MessageKind, MessageRejected
+from core.subagents.agentkit.runtime import CollaborationSession
 
 
 def make_session(**kw):
@@ -268,7 +268,7 @@ def test_12_topology_order_and_blocked(monkeypatch):
 def test_10_upstream_block_injected_to_downstream(monkeypatch):
     """上游成功后写黑板，下游 _build_context 收到 blackboard+inputs（SOURCE_UPSTREAM）。"""
     from core.subagents import SubAgentPool
-    from core.agentkit.sources import ContextBuilder
+    from core.subagents.agentkit.sources import ContextBuilder
 
     s = make_session()
     plan, problems = s.build_plan([

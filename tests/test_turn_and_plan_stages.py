@@ -23,9 +23,9 @@ import pathlib
 
 import pytest
 
-from core.intent_labels import IntentLabel
-from core.llm_judge import IntentDecision
-from core.turn_context import TurnContext
+from core.intents.intent_labels import IntentLabel
+from core.intents.llm_judge import IntentDecision
+from core.runtime.turn_context import TurnContext
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -64,15 +64,15 @@ def test_skill_accessors_are_safe_without_plan():
 # ============================================================
 
 def _agent_method(name):
-    # stage 方法可能已经从 core/agent.py 拆到同目录的 mixin 模块（A4）。
+    # stage 方法在 core/runtime/agent*.py（A4 拆出的同目录 mixin 模块）。
     # 这里按"主文件优先"的顺序查找，保证 `handle` 仍必须留在 agent.py。
     for filename in ("agent.py", "agent_turn.py", "agent_intents.py", "agent_memory.py"):
-        src = (ROOT / "core" / filename).read_text(encoding="utf-8")
+        src = (ROOT / "core" / "runtime" / filename).read_text(encoding="utf-8")
         tree = ast.parse(src)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
                 return node
-    raise AssertionError(f"core/agent*.py 里找不到 {name}")
+    raise AssertionError(f"core/runtime/agent*.py 里找不到 {name}")
 
 
 def test_handle_stays_small():

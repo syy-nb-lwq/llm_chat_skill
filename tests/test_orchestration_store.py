@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from core.agentkit.store import (
+from core.subagents.agentkit.store import (
     SNAPSHOT_VERSION,
     OrchestrationStore,
 )

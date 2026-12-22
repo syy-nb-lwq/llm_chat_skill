@@ -42,7 +42,7 @@ def workspace_block() -> str:
     实机踩过：agent 把 key 存进文件后，下一轮却说自己"拿不到 key"。
     """
     try:
-        from core.workspace_view import build_workspace_block
+        from core.policy.workspace_view import build_workspace_block
 
         return build_workspace_block()
     except Exception:
@@ -52,7 +52,7 @@ def workspace_block() -> str:
 def health_block() -> str:
     """工具健康度：哪些工具最近老失败 —— 让规划层别往坏工具上撞。"""
     try:
-        from core.tool_health import get_health_store
+        from core.policy.tool_health import get_health_store
 
         return get_health_store().health_block()
     except Exception:
@@ -66,8 +66,8 @@ def facts_block() -> str:
     又要一遍（2026-12-04）。这里让它从磁盘上的会话账本里读回来。
     """
     try:
-        from core.exec_context import get_exec_context
-        from core.session_facts import build_facts_block
+        from core.runtime.exec_context import get_exec_context
+        from core.memory.session_facts import build_facts_block
 
         session_id = get_exec_context().session_id
         if not session_id:

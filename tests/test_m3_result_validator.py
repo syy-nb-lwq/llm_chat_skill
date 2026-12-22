@@ -137,7 +137,7 @@ def test_regression_accepts_plain_string(tmp_path):
 
 @pytest.mark.asyncio
 async def test_validator_passes_when_expectations_met(echo_tool):
-    from core.result_validator import ResultValidator
+    from core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {
@@ -155,7 +155,7 @@ async def test_validator_passes_when_expectations_met(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_fails_when_tool_not_called(echo_tool):
-    from core.result_validator import ResultValidator
+    from core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {"name": "错工具", "input": {"user_input": "x"}, "expect": {"tool": "other_tool"}}
@@ -168,7 +168,7 @@ async def test_validator_fails_when_tool_not_called(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_fails_when_output_missing(echo_tool):
-    from core.result_validator import ResultValidator
+    from core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {"name": "缺内容", "input": {"user_input": "x"}, "expect": {"contains": ["不存在的内容"]}}
@@ -180,7 +180,7 @@ async def test_validator_fails_when_output_missing(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_fails_when_key_missing(echo_tool):
-    from core.result_validator import ResultValidator
+    from core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([
         {"name": "缺字段", "input": {"user_input": "x"}, "expect": {"output_keys": ["no_such_key"]}}
@@ -192,7 +192,7 @@ async def test_validator_fails_when_key_missing(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_without_regression_is_high_risk(echo_tool):
-    from core.result_validator import ResultValidator
+    from core.runtime.result_validator import ResultValidator
 
     skill = _skill_with_regression([])
     report = await ResultValidator().validate(skill)
@@ -203,7 +203,7 @@ async def test_validator_without_regression_is_high_risk(echo_tool):
 
 @pytest.mark.asyncio
 async def test_validator_reports_tool_failure(echo_tool):
-    from core.result_validator import ResultValidator
+    from core.runtime.result_validator import ResultValidator
     from tools.hub import get_tool_hub
 
     hub = get_tool_hub()
@@ -308,9 +308,9 @@ def skill_store(tmp_path):
 @pytest.mark.asyncio
 async def test_auto_publish_blocked_without_regression(skill_store, echo_tool, tmp_path):
     """没有回归样例 → 不允许自动发布,补丁降级为人工审批。"""
-    import core.critic as critic_mod
+    import core.runtime.critic as critic_mod
     import skills.manager as mgr
-    from core.memory import SkillPatch
+    from core.memory.memory import SkillPatch
 
     store, skills_dir = skill_store
     # 去掉回归样例
@@ -343,8 +343,8 @@ async def test_auto_publish_blocked_without_regression(skill_store, echo_tool, t
 
 @pytest.mark.asyncio
 async def test_auto_publish_succeeds_with_passing_regression(skill_store, echo_tool, tmp_path):
-    import core.critic as critic_mod
-    from core.memory import SkillPatch
+    import core.runtime.critic as critic_mod
+    from core.memory.memory import SkillPatch
 
     store, skills_dir = skill_store
 
@@ -374,8 +374,8 @@ async def test_auto_publish_succeeds_with_passing_regression(skill_store, echo_t
 
 @pytest.mark.asyncio
 async def test_auto_publish_blocked_when_regression_fails(skill_store, echo_tool, tmp_path):
-    import core.critic as critic_mod
-    from core.memory import SkillPatch
+    import core.runtime.critic as critic_mod
+    from core.memory.memory import SkillPatch
 
     store, skills_dir = skill_store
     # 把回归样例改成不可能通过
@@ -409,7 +409,7 @@ class _FakeMemory:
     """只提供 write_audit 的最小 MemoryStore 替身。"""
 
     def __init__(self, base_path):
-        from core.memory import MemoryStore
+        from core.memory.memory import MemoryStore
 
         self._real = MemoryStore(base_path=base_path / "memory")
 

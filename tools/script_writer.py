@@ -32,8 +32,8 @@ from typing import Any, Dict, List, Optional
 
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
-from core.workspace_paths import WorkspacePathError, guard_write, validate_rel
+from core.policy.exception_policy import downgrade
+from core.policy.workspace_paths import WorkspacePathError, guard_write, validate_rel
 from infra.paths import MEMORY_DIR
 
 
@@ -111,7 +111,7 @@ class WriteScriptTool(Tool):
         """
         if self.run_id:
             return str(validate_rel(self.run_id))
-        from core.exec_context import agent_dir_name, current_agent_id, current_scope_key
+        from core.runtime.exec_context import agent_dir_name, current_agent_id, current_scope_key
 
         return f"{current_scope_key()}/{agent_dir_name(current_agent_id())}"
 
@@ -236,7 +236,7 @@ class ListScriptsTool(Tool):
     async def execute(self, **kwargs) -> ToolResult:
         ws = workspace_dir()
         # **只列当前作用域的脚本** —— 否则 A 能看到 B 存的脚本。
-        from core.exec_context import get_exec_context
+        from core.runtime.exec_context import get_exec_context
 
         ctx = get_exec_context()
         if ctx.is_scoped:

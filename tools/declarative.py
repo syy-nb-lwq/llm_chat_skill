@@ -35,7 +35,7 @@ import httpx
 
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 #: 模板占位符

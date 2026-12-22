@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional, Tuple
 
-from core.agent_base import BaseAgent
+from core.runtime.agent_base import BaseAgent
 from skills.manager import get_skill_store, SkillStore
 from skills.models import Skill, SkillStep
 from skills.validator import validate_skill

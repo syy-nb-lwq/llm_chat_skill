@@ -1,8 +1,8 @@
 """Orchestrator Agent - 流转中枢:整合数据、生成回答"""
 from typing import Any, Dict, List, Optional, AsyncIterator
 
-from core.agent_base import BaseAgent
-from core.context import Context
+from core.runtime.agent_base import BaseAgent
+from core.runtime.context import Context
 from agents.confirm import clip_head_tail
 from skills.manager import Skill
 from tools.base import ToolResult
@@ -118,7 +118,7 @@ class OrchestratorAgent(BaseAgent):
             prompt = f"{prompt}\n\n{goal_note}"
 
         if images:
-            from core.image_payload import build_content_parts
+            from core.runtime.image_payload import build_content_parts
 
             user_content: Any = build_content_parts(prompt, images)
         else:

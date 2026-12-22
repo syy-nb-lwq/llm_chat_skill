@@ -231,7 +231,7 @@ async def test_confirm_publish_then_restart_then_recall(e2e_env):
         "tool_tasks": [],  # 纯方法论技能,无工具
     })
 
-    from core.context import Context
+    from core.runtime.context import Context
     ctx = Context()
     plan = await manager.plan("帮我整理今天的工作日报", ctx)
 
@@ -254,8 +254,8 @@ async def test_execution_record_carries_skill_version(e2e_env):
 
     from agents.skill_trainer import SkillTrainer
     from agents.teaching_session import TeachingSessionStore, TeachingStatus
-    from core.agent import Agent
-    from core.critic import build_execution_context
+    from core.runtime.agent import Agent
+    from core.runtime.critic import build_execution_context
     from skills.manager import SkillStore
 
     user_id = "carol"

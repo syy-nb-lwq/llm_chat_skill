@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.patch_maintenance import prune  # noqa: E402  (要先补 sys.path)
+from core.skills.patch_maintenance import prune  # noqa: E402  (要先补 sys.path)
 
 
 def main(argv: list[str] | None = None) -> int:

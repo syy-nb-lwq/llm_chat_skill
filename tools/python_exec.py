@@ -53,8 +53,8 @@ from typing import Any, Dict, List, Optional, Set
 
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
-from core.workspace_paths import WorkspacePathError, guard_write, real, within
+from core.policy.exception_policy import downgrade
+from core.policy.workspace_paths import WorkspacePathError, guard_write, real, within
 from infra.paths import REPO_ROOT
 
 
@@ -586,8 +586,8 @@ class PythonExecTool(Tool):
         if not code:
             return
         try:
-            from core.exec_context import get_exec_context
-            from core.session_facts import record_from_code
+            from core.runtime.exec_context import get_exec_context
+            from core.memory.session_facts import record_from_code
 
             session_id = get_exec_context().session_id
             if session_id:
@@ -1001,7 +1001,7 @@ def _run_dir() -> Path:
     `Path("output/x.mp4")` 时，main 和三个子智能体仍会落在同一个目录里互相覆盖。
     脚本名不撞了，产物照样撞 —— 而且按 mtime 差集收集，用户只看到最后一份。
     """
-    from core.exec_context import agent_dir_name, current_agent_id, current_scope_key
+    from core.runtime.exec_context import agent_dir_name, current_agent_id, current_scope_key
 
     d = _workspace_dir() / "_run" / current_scope_key() / agent_dir_name(current_agent_id())
     try:
@@ -1027,7 +1027,7 @@ def _script_name() -> str:
     **带 execution 后缀** —— 同一会话内的两次并发执行也不会抢同一个文件。
     （workdir 是会话级的，相对路径跨调用有效；脚本文件是一次性的。）
     """
-    from core.exec_context import get_exec_context
+    from core.runtime.exec_context import get_exec_context
 
     ctx = get_exec_context()
     if not ctx.execution_id:

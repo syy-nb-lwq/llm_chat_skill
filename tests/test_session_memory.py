@@ -10,7 +10,7 @@
 """
 import pytest
 
-from core.session_memory import (
+from core.memory.session_memory import (
     SessionMemoryStore,
 )
 
@@ -66,7 +66,7 @@ def test_messages_isolated_by_session(store):
 @pytest.fixture
 def patched_store(monkeypatch, tmp_path):
     """把会话存储单例指到临时目录,避免污染真实库。"""
-    import core.session_memory as sm_mod
+    import core.memory.session_memory as sm_mod
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     monkeypatch.setattr(sm_mod, "get_session_memory_store", lambda: store)
@@ -75,7 +75,7 @@ def patched_store(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_agent_persists_messages(patched_store):
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent(session_id="s-persist", persist_session=True)
     agent.context.add_user_message("第一条")
@@ -88,7 +88,7 @@ async def test_agent_persists_messages(patched_store):
 @pytest.mark.asyncio
 async def test_agent_restores_history(patched_store):
     """新 Agent 接上同一会话 → 历史被装回 context。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     a1 = Agent(session_id="s-restore", persist_session=True)
     a1.context.add_user_message("你好")
@@ -103,7 +103,7 @@ async def test_agent_restores_history(patched_store):
 @pytest.mark.asyncio
 async def test_agent_restore_does_not_duplicate(patched_store):
     """恢复后继续对话,不应把旧消息重复写回库。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     a1 = Agent(session_id="s-dup", persist_session=True)
     a1.context.add_user_message("旧消息")
@@ -120,7 +120,7 @@ async def test_agent_restore_does_not_duplicate(patched_store):
 @pytest.mark.asyncio
 async def test_agent_reset_keeps_stored_content(patched_store):
     """reset 清空工作上下文,但内容仍在库里。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent(session_id="s-reset", persist_session=True)
     agent.context.add_user_message("旧内容")
@@ -138,7 +138,7 @@ async def test_agent_reset_keeps_stored_content(patched_store):
 @pytest.mark.asyncio
 async def test_agent_without_persist_does_not_write(patched_store):
     """默认不持久化(CLI / 测试场景)。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent(session_id="s-nopersist")
     agent.context.add_user_message("不该落库")
@@ -148,7 +148,7 @@ async def test_agent_without_persist_does_not_write(patched_store):
 @pytest.mark.asyncio
 async def test_agent_assigns_seq(patched_store):
     """落库后回填绝对序号(滚动摘要按它记账)。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent(session_id="s-seq", persist_session=True)
     m1 = agent.context.add_user_message("一")
@@ -160,11 +160,11 @@ async def test_agent_assigns_seq(patched_store):
 @pytest.mark.asyncio
 async def test_agent_end_to_end_rollup_and_restore(patched_store, monkeypatch):
     """完整链路:落库 → 滚动摘要 → 重建 Agent 恢复摘要 + 最近消息。"""
-    import core.session_rollup as rollup_mod
+    import core.memory.session_rollup as rollup_mod
 
     monkeypatch.setattr(rollup_mod, "summarize_messages", _fake_summary_async)
 
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent(session_id="s-e2e", persist_session=True)
     for i in range(30):
@@ -195,12 +195,12 @@ async def test_agent_end_to_end_rollup_and_restore(patched_store, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rollup_creates_summary_and_keeps_messages(patched_store, monkeypatch):
-    import core.session_rollup as rollup_mod
+    import core.memory.session_rollup as rollup_mod
 
     monkeypatch.setattr(
         rollup_mod, "summarize_messages", _fake_summary_async
     )
-    from core.context import Context
+    from core.runtime.context import Context
 
     ctx = Context()
     for i in range(30):
@@ -228,8 +228,8 @@ async def test_rollup_creates_summary_and_keeps_messages(patched_store, monkeypa
 
 @pytest.mark.asyncio
 async def test_rollup_noop_when_short(patched_store, monkeypatch):
-    import core.session_rollup as rollup_mod
-    from core.context import Context
+    import core.memory.session_rollup as rollup_mod
+    from core.runtime.context import Context
 
     ctx = Context()
     for i in range(5):
@@ -245,8 +245,8 @@ async def test_rollup_noop_when_short(patched_store, monkeypatch):
 @pytest.mark.asyncio
 async def test_rollup_incremental(patched_store, monkeypatch):
     """第二次滚动只摘要新增部分,不重复摘要已覆盖的。"""
-    import core.session_rollup as rollup_mod
-    from core.context import Context
+    import core.memory.session_rollup as rollup_mod
+    from core.runtime.context import Context
 
     monkeypatch.setattr(
         rollup_mod, "summarize_messages", _fake_summary_async
@@ -275,8 +275,8 @@ async def test_rollup_incremental(patched_store, monkeypatch):
 @pytest.mark.asyncio
 async def test_rollup_skips_already_covered(patched_store, monkeypatch):
     """已覆盖的消息不会被重复摘要。"""
-    import core.session_rollup as rollup_mod
-    from core.context import Context
+    import core.memory.session_rollup as rollup_mod
+    from core.runtime.context import Context
 
     calls = []
 

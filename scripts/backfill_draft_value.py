@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.skill_harvest import assess_value  # noqa: E402
+from core.skills.skill_harvest import assess_value  # noqa: E402
 
 DRAFTS = Path(__file__).resolve().parent.parent / "memory" / "skills" / "drafts"
 

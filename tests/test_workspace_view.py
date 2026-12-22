@@ -20,7 +20,7 @@ import time
 
 import pytest
 
-import core.workspace_view as wv
+import core.policy.workspace_view as wv
 
 
 @pytest.fixture

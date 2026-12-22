@@ -15,7 +15,7 @@ from typing import Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.trace import get_trace_recorder  # noqa: E402
+from core.runtime.trace import get_trace_recorder  # noqa: E402
 
 
 STAGES = ["plan", "tools", "generate", "first_token", "total"]

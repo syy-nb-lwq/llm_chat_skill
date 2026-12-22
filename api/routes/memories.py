@@ -46,7 +46,7 @@ def _recent_brief(msgs: Any, limit: int = 6) -> "list[dict]":
 async def list_memories(limit: int = 50):
     """「你记住了我什么」：列出画像条目（本地单用户）。"""
 
-    from core.memorykit import get_memory
+    from core.memory.memorykit import get_memory
 
     entries = get_memory().long_term.profile_entries(limit=limit)
     return {
@@ -72,7 +72,7 @@ async def list_memories(limit: int = 50):
 @require_auth
 async def forget_memory(memory_id: str):
     """「忘掉这件事」:软删除 + 同步清索引(删完不再被召回)。"""
-    from core.memorykit import get_memory
+    from core.memory.memorykit import get_memory
 
     long_term = get_memory().long_term
     entry = long_term.get_profile_entry(memory_id)
@@ -85,7 +85,7 @@ async def forget_memory(memory_id: str):
 
 @router.get("/api/memory/stats")
 async def memory_stats():
-    from core.memory import get_memory_store
+    from core.memory.memory import get_memory_store
 
     return get_memory_store().get_stats()
 
@@ -112,7 +112,7 @@ async def memory_overview(request: Request):
     # ---------- 短期记忆：本会话最近的消息 ----------
     short: Dict[str, Any] = {"count": 0, "recent": []}
     try:
-        from core.session_memory import get_session_memory_store
+        from core.memory.session_memory import get_session_memory_store
 
         recent = get_session_memory_store().get_recent_messages(
             session_id, limit=40
@@ -126,7 +126,7 @@ async def memory_overview(request: Request):
     # ---------- 长期记忆：用户画像 ----------
     profile: Dict[str, Any] = {"count": 0, "entries": [], "injected_chars": 0}
     try:
-        from core.semantic_memory import get_semantic_memory
+        from core.memory.semantic_memory import get_semantic_memory
 
         smem = get_semantic_memory()
         entries = smem.get_profile(limit=100) or []
@@ -153,7 +153,7 @@ async def memory_overview(request: Request):
     # 而且不报错。这是 docs/19 §07 验收条件里点名的一条。
     lessons: Dict[str, Any] = {"count": 0, "recent": []}
     try:
-        from core.memory import get_memory_store
+        from core.memory.memory import get_memory_store
 
         items = get_memory_store().get_recent_failures(top_k=200)
         lessons["count"] = len(items)
@@ -171,7 +171,7 @@ async def memory_overview(request: Request):
     # ---------- 经验：待批方法论草稿 ----------
     drafts: Dict[str, Any] = {"count": 0, "recent": []}
     try:
-        from core.skill_harvest import get_draft_store
+        from core.skills.skill_harvest import get_draft_store
 
         items = get_draft_store().list()
         drafts["count"] = len(items)
@@ -186,7 +186,7 @@ async def memory_overview(request: Request):
     # ---------- 经验：待批补丁 ----------
     patches: Dict[str, Any] = {"count": 0, "recent": []}
     try:
-        from core.memory import get_memory_store
+        from core.memory.memory import get_memory_store
 
         items = get_memory_store().get_pending_patches()
         patches["count"] = len(items)
@@ -200,7 +200,7 @@ async def memory_overview(request: Request):
 
     # ---------- 工具经验：健康度 ----------
     try:
-        from core.tool_health import get_health_store
+        from core.policy.tool_health import get_health_store
 
         store = get_health_store()
         snap = store.snapshot()
@@ -228,7 +228,7 @@ async def get_profile(request: Request):
     同时返回**此刻正在注入**的那段文本 —— 让用户看清楚
     "现在到底哪些东西在影响我的回答"。
     """
-    from core.semantic_memory import get_semantic_memory
+    from core.memory.semantic_memory import get_semantic_memory
 
     store = get_semantic_memory()
 
@@ -269,7 +269,7 @@ async def forget_profile_entry(entry_id: str, request: Request):
     用软删除而不是硬删 —— 删完立刻就不再被召回,
     但保留了"曾经记过"的事实,便于排查误删。
     """
-    from core.semantic_memory import get_semantic_memory
+    from core.memory.semantic_memory import get_semantic_memory
 
     store = get_semantic_memory()
 
@@ -290,7 +290,7 @@ async def forget_profile_entry(entry_id: str, request: Request):
 @router.delete("/api/memory/profile")
 async def forget_all_profile(request: Request):
     """「忘掉关于我的一切」:清空当前用户的全部画像。"""
-    from core.semantic_memory import get_semantic_memory
+    from core.memory.semantic_memory import get_semantic_memory
 
     store = get_semantic_memory()
 

@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from core.memorykit import (
+from core.memory.memorykit import (
     MAX_SLOTS,
     SLOT_TOOL_RESULTS,
     WorkingMemory,
@@ -62,7 +62,7 @@ def test_findings_accumulate_as_text_for_replan():
 
 
 def test_end_turn_dumps_only_on_failure(tmp_path):
-    from core.memorykit import MemoryHub
+    from core.memory.memorykit import MemoryHub
 
     mem = MemoryHub(turns_dir=tmp_path)
     wm = mem.begin_turn(execution_id="exec-ok", session_id="s")
@@ -85,7 +85,7 @@ def test_end_turn_dumps_only_on_failure(tmp_path):
 # ============================================================
 
 def test_short_term_delegates_to_session_store(monkeypatch):
-    from core.memorykit.short_term import ShortTermMemory
+    from core.memory.memorykit.short_term import ShortTermMemory
 
     calls = {}
 
@@ -103,8 +103,8 @@ def test_short_term_delegates_to_session_store(monkeypatch):
 
 def test_short_term_resolves_store_lazily(monkeypatch):
     """不缓存 store —— 否则测试隔离/切换库会串。"""
-    from core.memorykit.short_term import ShortTermMemory
-    import core.session_memory as sm
+    from core.memory.memorykit.short_term import ShortTermMemory
+    import core.memory.session_memory as sm
 
     fake = object()
     monkeypatch.setattr(sm, "get_session_memory_store", lambda: fake)
@@ -120,7 +120,7 @@ def test_short_term_resolves_store_lazily(monkeypatch):
 # ============================================================
 
 def test_long_term_profile_block_is_bounded(monkeypatch):
-    from core.memorykit.long_term import LongTermMemory
+    from core.memory.memorykit.long_term import LongTermMemory
 
     class _FakeProfile:
         def build_profile_block(self, limit=20, max_chars=400, query=""):
@@ -133,7 +133,7 @@ def test_long_term_profile_block_is_bounded(monkeypatch):
 
 
 def test_long_term_hints_failure_degrades(monkeypatch):
-    from core.memorykit.long_term import LongTermMemory
+    from core.memory.memorykit.long_term import LongTermMemory
 
     lt = LongTermMemory()
 
@@ -164,10 +164,10 @@ class _RecordingLLM:
 async def test_handle_ends_working_memory(monkeypatch):
     """一轮结束后：工作记忆被清空 + 不残留当前轮引用。"""
     from agents.manager import IntentType, PlanResult
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     fake = _RecordingLLM()
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: fake)
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
     from infra import llm as llm_mod
 
@@ -207,8 +207,8 @@ def test_two_stores_do_not_mix(tmp_path):
     这条边界不靠"底层硬校验"守着（`MemoryDB` 仍是通用存储，要能表达历史类型），
     而靠**职责划分 + 行为断言**：两个库各存各的，没有同一份数据的两个副本。
     """
-    from core.memory import MemoryStore
-    from core.memory_db import MemoryDB
+    from core.memory.memory import MemoryStore
+    from core.memory.memory_db import MemoryDB
 
     json_store = MemoryStore(base_path=tmp_path / "json")
     db = MemoryDB(tmp_path / "semantic.db")
@@ -237,7 +237,7 @@ def test_two_stores_do_not_mix(tmp_path):
 
 def test_memory_store_holds_experience_not_profile(tmp_path):
     """经验库的记录类型是失败/成功/补丁，不含画像类型。"""
-    from core.memory import MemoryStore
+    from core.memory.memory import MemoryStore
 
     store = MemoryStore(base_path=tmp_path)
     store.record_failure(

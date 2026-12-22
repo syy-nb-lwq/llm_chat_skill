@@ -42,7 +42,7 @@ async def list_reflections():
 @router.post("/api/reflections/request")
 @require_auth
 async def request_reflection(request: Request):
-    from core.reflect import SelfReflectLoop
+    from core.runtime.reflect import SelfReflectLoop
 
     if not config.self_evolution_enabled:
         raise HTTPException(status_code=403, detail="self evolution disabled")

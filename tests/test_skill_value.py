@@ -8,7 +8,7 @@
     删掉这条 method，下次遇到同类任务会不会做错/走弯路？
     会 → 有价值；不会 → 纯顺序叙述，planner 每次都能自己推，固化它只会添乱。
 """
-from core.skill_harvest import assess_value
+from core.skills.skill_harvest import assess_value
 
 
 # ---------------------------------------------------------------------------

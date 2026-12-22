@@ -6,8 +6,8 @@
 """
 import pytest
 
-from core.agentkit.brief import ReportPacket
-from core.agentkit.roles import (
+from core.subagents.agentkit.brief import ReportPacket
+from core.subagents.agentkit.roles import (
     KIND_HYBRID,
     KIND_PLANNER,
     KIND_WORKER,
@@ -17,8 +17,8 @@ from core.agentkit.roles import (
     ToolGrant,
     default_roles,
 )
-from core.agentkit.runtime import CollaborationSession
-from core.step_ledger import StepLedger
+from core.subagents.agentkit.runtime import CollaborationSession
+from core.runtime.step_ledger import StepLedger
 from core.subagents import (
     SubAgentPool,
     SubAgentTask,
@@ -380,7 +380,7 @@ async def test_run_many_charges_budget_tree(monkeypatch):
     没有这条，递归委派后"总消耗"就是一笔糊涂账 —— 每个节点各记各的，
     10 个节点各烧 120 步而 turn 级完全不知情。
     """
-    from core.budget_tree import current_budget_node, make_root, push_budget_node, reset_budget_node
+    from core.runtime.budget_tree import current_budget_node, make_root, push_budget_node, reset_budget_node
 
     pool = SubAgentPool(max_depth=3)
 

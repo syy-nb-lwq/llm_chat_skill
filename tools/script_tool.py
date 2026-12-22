@@ -53,7 +53,7 @@ from typing import Any, Dict, List
 
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 #: 公共前置：读参数 + 结果输出工具函数

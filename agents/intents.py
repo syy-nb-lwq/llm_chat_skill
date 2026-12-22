@@ -24,10 +24,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from core.context import Context
-from core.intent_labels import IntentLabel
-from core.llm_judge import IntentDecision
-from core.exception_policy import downgrade
+from core.runtime.context import Context
+from core.intents.intent_labels import IntentLabel
+from core.intents.llm_judge import IntentDecision
+from core.policy.exception_policy import downgrade
 
 # 从 manager 导入类型与 enum，避免循环定义
 from agents.manager_types import IntentType, PlanResult

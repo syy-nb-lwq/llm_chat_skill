@@ -102,7 +102,7 @@ async def test_answer_layer_passes_images(monkeypatch, png_path):
 
     stub = _StubLLM()
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: stub)
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: stub)
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: stub)
     from infra import llm as _llm_mod
 
     _llm_mod._llm_client = None
@@ -139,7 +139,7 @@ async def test_planning_layer_passes_images(monkeypatch, png_path):
 
     stub.chat_with_retry = _chat_with_retry
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: stub)
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: stub)
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: stub)
     from infra import llm as _llm_mod
 
     _llm_mod._llm_client = None
@@ -154,7 +154,7 @@ async def test_planning_layer_passes_images(monkeypatch, png_path):
 @pytest.mark.asyncio
 async def test_agent_handle_forwards_images_to_context(monkeypatch, tmp_path, png_path):
     """handle(images=…) → 上下文里那条用户消息要带上图。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent.__new__(Agent)
     captured = {}

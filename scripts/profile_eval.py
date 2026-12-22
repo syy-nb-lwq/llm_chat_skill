@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT))
 # 报告工具:日志刷屏会盖住表格,默认只留警告
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 
-from core.memory_writer import extract_candidates  # noqa: E402
+from core.memory.memory_writer import extract_candidates  # noqa: E402
 
 EVAL_FILE = ROOT / "tests" / "data" / "profile_eval.jsonl"
 DEFAULT_REPORT_DIR = ROOT / "memory" / "audit"

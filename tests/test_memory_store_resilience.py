@@ -23,7 +23,7 @@
 
 import pytest
 
-from core.memory import MemoryStore
+from core.memory.memory import MemoryStore
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ def test_record_success_after_dir_wiped(store):
 
 
 def test_add_pending_patch_after_dir_wiped(store):
-    from core.memory import SkillPatch
+    from core.memory.memory import SkillPatch
 
     _wipe(store)
     patch = SkillPatch(

@@ -54,15 +54,15 @@ def test_all_python_files_parse():
 
 
 @pytest.mark.parametrize("module", [
-    "core.event_bus",
-    "core.goal_runner",
+    "core.runtime.event_bus",
+    "core.runtime.goal_runner",
     "core.subagents",
-    "core.capabilities",
-    "core.correction",
-    "core.skill_quality",
-    "core.trace",
-    "core.llm_judge",
-    "core.intent_labels",
+    "core.policy.capabilities",
+    "core.runtime.correction",
+    "core.skills.skill_quality",
+    "core.runtime.trace",
+    "core.intents.llm_judge",
+    "core.intents.intent_labels",
     "tools.proposal",
     "tools.declarative",
     "tools.script_tool",
@@ -90,7 +90,7 @@ def test_event_bus_roundtrip():
     """event_bus 真的能用（不只是能 import）。"""
     import asyncio
 
-    from core.event_bus import clear_emitter, emit, get_emitter, set_emitter
+    from core.runtime.event_bus import clear_emitter, emit, get_emitter, set_emitter
 
     received = []
 
@@ -118,7 +118,7 @@ def test_event_bus_swallows_emitter_errors():
     """观测坏了不能拖垮任务 —— emit 失败必须静默。"""
     import asyncio
 
-    from core.event_bus import clear_emitter, emit, set_emitter
+    from core.runtime.event_bus import clear_emitter, emit, set_emitter
 
     async def boom(name, payload):
         raise RuntimeError("emitter 炸了")

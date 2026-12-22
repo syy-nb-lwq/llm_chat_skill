@@ -11,14 +11,14 @@
 """
 import pytest
 
-from core.agentkit.roles import (
+from core.subagents.agentkit.roles import (
     Budget,
     RoleProfile,
     RoleRegistry,
     ToolGrant,
     default_roles,
 )
-from core.agentkit.runtime import CollaborationSession
+from core.subagents.agentkit.runtime import CollaborationSession
 from core.subagents import (
     SubAgentPool,
     SubAgentTask,
@@ -188,7 +188,7 @@ async def test_run_one_sets_current_role(monkeypatch):
 
 def test_close_settles_live_children_first():
     """子还在跑就关父：子之后的消耗永远到不了根 —— 父账看着平，实际在透支。"""
-    from core.budget_tree import BudgetNode
+    from core.runtime.budget_tree import BudgetNode
 
     root = BudgetNode("root", quota=100)
     granted = root.reserve("a", 40, 1.0, min_child_steps=10)
@@ -205,7 +205,7 @@ def test_close_settles_live_children_first():
 
 def test_overdraft_is_recorded_not_swallowed():
     """子超额时如实记 `overdrawn`，不许用 max(0, ...) 把差额抹掉。"""
-    from core.budget_tree import BudgetNode
+    from core.runtime.budget_tree import BudgetNode
 
     root = BudgetNode("root", quota=50)
     granted = root.reserve("a", 10, 1.0, min_child_steps=5)
@@ -225,7 +225,7 @@ async def test_zero_room_refuses_to_start():
     这里**不** monkeypatch `_execute`：守卫就在 `_execute` 里。
     守卫生效时它在建账本之后就返回，一次 LLM 都不会调。
     """
-    from core.budget_tree import make_root, push_budget_node, reset_budget_node
+    from core.runtime.budget_tree import make_root, push_budget_node, reset_budget_node
 
     pool = SubAgentPool(max_depth=3)
     root = make_root(0)

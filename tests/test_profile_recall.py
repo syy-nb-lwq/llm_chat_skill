@@ -18,9 +18,9 @@ import types
 
 import pytest
 
-from core.memory_db import PROFILE_MEMORY_TYPES, MemoryDB
-from core.profile_llm import clean_recall_keys
-from core.semantic_memory import (
+from core.memory.memory_db import PROFILE_MEMORY_TYPES, MemoryDB
+from core.memory.profile_llm import clean_recall_keys
+from core.memory.semantic_memory import (
     PROFILE_STANDING_TYPES,
     SemanticMemoryStore,
 )
@@ -107,7 +107,7 @@ def test_clean_recall_keys_handles_non_list():
 @pytest.mark.asyncio
 async def test_writer_persists_recall_keys(db, store):
     """写入侧必须把别名落进 metadata，否则检索侧永远拿不到。"""
-    import core.memory_writer as mw
+    import core.memory.memory_writer as mw
 
     writer = mw.MemoryWriter(semantic_memory=store)
     cand = mw.MemoryCandidate(

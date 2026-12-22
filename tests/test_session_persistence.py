@@ -35,7 +35,7 @@ def test_session_store_heals_after_dir_deleted(tmp_path):
     """`memory/` 被删掉后,读会话不能 500。"""
     import shutil
 
-    from core.session_memory import SessionMemoryStore
+    from core.memory.session_memory import SessionMemoryStore
 
     store = SessionMemoryStore(db_path=tmp_path / "mem" / "sessions.db")
     store.append_message("s1", "user", "hi")
@@ -62,7 +62,7 @@ def test_session_store_rebuilds_after_db_file_removed(tmp_path):
     (Windows 上文件被连接持着句柄时删不掉)。等价于"进程重启后
     目录被清理掉了"的真实场景。
     """
-    from core.session_memory import SessionMemoryStore
+    from core.memory.session_memory import SessionMemoryStore
 
     store = SessionMemoryStore(db_path=tmp_path / "mem" / "sessions.db")
     store.append_message("s1", "user", "hi")
@@ -83,7 +83,7 @@ def test_session_store_rebuilds_after_db_file_removed(tmp_path):
 def test_session_store_can_write_after_dir_deleted(tmp_path):
     import shutil
 
-    from core.session_memory import SessionMemoryStore
+    from core.memory.session_memory import SessionMemoryStore
 
     store = SessionMemoryStore(db_path=tmp_path / "mem" / "sessions.db")
     shutil.rmtree(tmp_path / "mem", ignore_errors=True)
@@ -102,8 +102,8 @@ def test_session_store_can_write_after_dir_deleted(tmp_path):
 
 def test_history_roundtrip_through_api(tmp_path, monkeypatch):
     """存消息 → 用 session_id 取历史。这是前端刷新后做的事。"""
-    from core import session_memory as sm
-    from core.session_memory import SessionMemoryStore
+    from core.memory import session_memory as sm
+    from core.memory.session_memory import SessionMemoryStore
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     monkeypatch.setattr(sm, "get_session_memory_store", lambda: store)

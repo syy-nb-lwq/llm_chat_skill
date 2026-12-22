@@ -39,10 +39,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.path_resolver import resolve_input
+from core.policy.path_resolver import resolve_input
 
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 # ===== 默认限制 =====

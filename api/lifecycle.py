@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 
 from api.websocket import register_handlers
-from core.session import sessions
+from core.runtime.session import sessions
 from infra.config import ConfigError, config
 from infra.logger import get_logger
 from infra.paths import REPO_ROOT
@@ -24,7 +24,7 @@ async def _gc_loop():
 
 
 async def start_reflect_loop(app) -> bool:
-    from core.reflect import SelfReflectLoop
+    from core.runtime.reflect import SelfReflectLoop
 
     if getattr(app.state, "reflect_loop", None) is None:
         app.state.reflect_loop = SelfReflectLoop()
@@ -169,7 +169,7 @@ def _init_long_term_memory() -> None:
         return
 
     try:
-        from core.semantic_memory import get_semantic_memory
+        from core.memory.semantic_memory import get_semantic_memory
         from infra.embedding import init_embedding_service
 
         api_key = config.embedding_api_key or config.openai_api_key

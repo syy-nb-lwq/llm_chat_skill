@@ -19,14 +19,14 @@
 """
 import pytest
 
-from core.context import Context
-from core.session_memory import SessionMemoryStore
+from core.runtime.context import Context
+from core.memory.session_memory import SessionMemoryStore
 
 
 @pytest.fixture
 def patched_store(monkeypatch, tmp_path):
     """把会话存储单例指到临时目录,避免污染真实库。"""
-    import core.session_memory as sm_mod
+    import core.memory.session_memory as sm_mod
 
     store = SessionMemoryStore(db_path=tmp_path / "sessions.db")
     monkeypatch.setattr(sm_mod, "get_session_memory_store", lambda: store)
@@ -144,7 +144,7 @@ def test_tool_tasks_absent_is_none(tmp_path):
 @pytest.mark.asyncio
 async def test_agent_restores_last_tool_tasks(patched_store):
     """会话恢复后仍知道上一轮调了哪些工具(重试要用)。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     a1 = Agent(session_id="s-rt", persist_session=True)
     a1.context.add_user_message("查天气")
@@ -173,7 +173,7 @@ def test_get_recent_zero_returns_empty():
 @pytest.mark.asyncio
 async def test_rollup_summary_is_capped(patched_store, monkeypatch):
     """摘要不能无限增长(每轮都注入 prompt,越滚越胖)。"""
-    import core.session_rollup as rollup_mod
+    import core.memory.session_rollup as rollup_mod
 
     async def fake_summary(messages):
         return "摘" * 400
@@ -198,7 +198,7 @@ async def test_rollup_summary_in_db_matches_memory(patched_store, monkeypatch):
     以前落库只存"最新一段",内存里是"所有段拼起来" —— 重启后摘要会缩水,
     已压缩掉的内容从 LLM 视角消失。
     """
-    import core.session_rollup as rollup_mod
+    import core.memory.session_rollup as rollup_mod
 
     async def fake_summary(messages):
         return "摘" * 300
@@ -221,8 +221,8 @@ async def test_rollup_summary_in_db_matches_memory(patched_store, monkeypatch):
 @pytest.mark.asyncio
 async def test_summary_survives_session_restore(patched_store, monkeypatch):
     """重启后摘要不能缩水。"""
-    import core.session_rollup as rollup_mod
-    from core.agent import Agent
+    import core.memory.session_rollup as rollup_mod
+    from core.runtime.agent import Agent
 
     async def fake_summary(messages):
         return "摘" * 300
@@ -251,7 +251,7 @@ async def test_reset_drops_pre_reset_summary(patched_store):
     以前 reset 只清内存,库里的摘要还在,新 Agent 起来又把它塞回 prompt ——
     reset 等于没做。
     """
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent(session_id="s-reset", persist_session=True)
     agent.context.add_user_message("旧话题")
@@ -269,7 +269,7 @@ async def test_reset_drops_pre_reset_summary(patched_store):
 @pytest.mark.asyncio
 async def test_summary_after_reset_is_kept(patched_store):
     """reset 之后产生的新摘要要能正常装回。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     agent = Agent(session_id="s-reset2", persist_session=True)
     agent.context.add_user_message("旧话题")
@@ -304,16 +304,16 @@ def test_clear_keeps_rollup_bookkeeping():
 
 def test_store_reuses_connection(tmp_path, monkeypatch):
     """写一条消息不该新建一次连接 —— 这是会话写入最贵的一笔开销。"""
-    import core.sqlite_util as sqlite_util
+    import infra.db.pool as pool
 
     calls = []
-    orig = sqlite_util.connect
+    orig = pool.connect
 
     def counting(*args, **kwargs):
         calls.append(args)
         return orig(*args, **kwargs)
 
-    monkeypatch.setattr(sqlite_util, "connect", counting)
+    monkeypatch.setattr(pool, "connect", counting)
 
     store = SessionMemoryStore(db_path=tmp_path / "s.db")
     calls.clear()

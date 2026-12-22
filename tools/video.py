@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional
 
 from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 #: 拼接后允许的最大字节（避免把磁盘写爆）
@@ -178,7 +178,7 @@ def _resolve_input(raw: str) -> Optional[Path]:
 def _output_path(name: str) -> Optional[Path]:
     """输出一律落在产物区的 output/ 下（这样界面能直接下载）。"""
     from tools.script_writer import workspace_dir
-    from core.workspace_paths import WorkspacePathError, guard_write
+    from core.policy.workspace_paths import WorkspacePathError, guard_write
 
     base = (name or "").strip().replace("\\", "/").split("/")[-1]
     if not base or base in (".", ".."):

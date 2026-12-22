@@ -42,7 +42,7 @@ def _patch_llm(monkeypatch, scripted):
     # BaseAgent.__init__ 里 `from infra.llm import get_llm_client`,
     # 该名字绑定在 core.agent_base 模块里。要同时 patch 两边。
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: fake)
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: fake)
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: fake)
     # 清掉可能已经缓存的实例
     from infra import llm as _llm_mod
     _llm_mod._llm_client = None
@@ -195,12 +195,12 @@ async def test_manager_plan_passes_context_to_llm(monkeypatch):
                 yield c
 
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: CapturingLLM())
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: CapturingLLM())
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: CapturingLLM())
     from infra import llm as _l
     _l._llm_client = None
 
     from agents.manager import ManagerAgent
-    from core.context import Context
+    from core.runtime.context import Context
 
     ctx = Context()
     ctx.add_user_message("第一句:我打算明天去厦门玩")
@@ -249,7 +249,7 @@ async def test_manager_plan_without_context_keeps_old_behavior(monkeypatch):
                 yield c
 
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: CapturingLLM())
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: CapturingLLM())
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: CapturingLLM())
     from infra import llm as _l
     _l._llm_client = None
 
@@ -273,7 +273,7 @@ async def test_manager_plan_without_context_keeps_old_behavior(monkeypatch):
 async def test_agent_handle_async_on_event_preserves_order(monkeypatch, stub_intent):
     """异步 on_event 时,事件必须按 emit 顺序完成(不依赖 create_task 调度顺序)。"""
     import asyncio
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     # 准备 LLM 剧本
     plan_json = json.dumps({"intent": "hi", "selected_skill": "", "tool_tasks": []}, ensure_ascii=False)
@@ -304,7 +304,7 @@ async def test_agent_handle_async_on_event_preserves_order(monkeypatch, stub_int
 @pytest.mark.asyncio
 async def test_agent_handle_drains_pending_async_on_exception(monkeypatch, stub_intent):
     """handle 异常时,pending 的异步 emit 也要被 drain(不能泄漏)"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
     from infra.llm import LLMClient
 
     # 走直答路径
@@ -327,7 +327,7 @@ async def test_agent_handle_drains_pending_async_on_exception(monkeypatch, stub_
                 yield c
 
     monkeypatch.setattr("infra.llm.get_llm_client", lambda: BoomLLM())
-    monkeypatch.setattr("core.agent_base.get_llm_client", lambda: BoomLLM())
+    monkeypatch.setattr("core.runtime.agent_base.get_llm_client", lambda: BoomLLM())
     from infra import llm as _l
     _l._llm_client = None
 
@@ -346,7 +346,7 @@ async def test_agent_handle_drains_pending_async_on_exception(monkeypatch, stub_
 
 
 def test_agent_chat_sync_wrapper(monkeypatch):
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     async def fake_handle(self, user_input, on_event=None):
         return f"echo:{user_input}"
@@ -358,7 +358,7 @@ def test_agent_chat_sync_wrapper(monkeypatch):
 
 def test_agent_chat_sync_runs_real_handle(monkeypatch):
     """chat() 必须真正驱动异步主链路(CLI / Streamlit 入口可用)。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     _patch_llm(monkeypatch, ["你好呀"])  # 闲聊路径:orchestrator 直接流式输出
 
@@ -373,7 +373,7 @@ def test_agent_chat_sync_runs_real_handle(monkeypatch):
 
 def test_agent_chat_sync_reuses_event_loop(monkeypatch):
     """多次同步调用必须复用同一个 event loop(否则 httpx 客户端会失效)。"""
-    from core.agent import Agent
+    from core.runtime.agent import Agent
 
     _patch_llm(monkeypatch, ["a", "b", "c"])
 
@@ -381,6 +381,6 @@ def test_agent_chat_sync_reuses_event_loop(monkeypatch):
     agent.chat("你好")
     agent.chat("你好")
 
-    from core.agent import _get_sync_loop
+    from core.runtime.agent import _get_sync_loop
 
     assert not _get_sync_loop().is_closed()

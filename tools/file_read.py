@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from infra.logger import get_logger, redact_secrets
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
-from core.exception_policy import downgrade
+from core.policy.exception_policy import downgrade
 
 
 # ===== 限制 =====
@@ -206,7 +206,7 @@ def _candidate_roots() -> List[Path]:
         # 兼容改造前的布局：agent 这一层是后加的，历史文件还在
         # `_run/<会话>/` 里。不补这条，之前会话里生成的文件会"突然读不到"。
         try:
-            from core.exec_context import current_scope_key
+            from core.runtime.exec_context import current_scope_key
 
             roots.append(ws / "_run" / current_scope_key())
         except (ImportError, AttributeError, RuntimeError) as exc:
@@ -259,7 +259,7 @@ def resolve_path(raw: str) -> Tuple[Optional[Path], List[str]]:
     # 最后交给统一解析器：它还会试 MCP 授权目录，并处理
     # `llm_chat_workspace/workspace/x` 这种"第一段就是根目录名"的写法。
     # 两边各写一套，迟早会出现"read_file 读得到、read_document 读不到"。
-    from core.path_resolver import resolve_input
+    from core.policy.path_resolver import resolve_input
 
     shared = resolve_input(raw)
     for cand in shared.tried:

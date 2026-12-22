@@ -12,7 +12,7 @@ import io
 
 import pytest
 
-from core.image_payload import (
+from core.runtime.image_payload import (
     build_content_parts,
     images_placeholder,
     load_image_data_url,
@@ -104,7 +104,7 @@ def test_placeholder_text():
 
 
 def test_context_message_keeps_images():
-    from core.context import Context
+    from core.runtime.context import Context
 
     ctx = Context()
     ctx.add_message("user", "这张图里是什么？", images=[{"path": "D:/x/a.png", "name": "a.png"}])
@@ -114,7 +114,7 @@ def test_context_message_keeps_images():
 
 def test_context_does_not_put_base64_into_content():
     """图片只能以路径形式留在正文里 —— base64 会撑爆会话库和提示词。"""
-    from core.context import Context
+    from core.runtime.context import Context
 
     ctx = Context()
     ctx.add_message("user", "看图", images=[{"path": "D:/x/a.png", "name": "a.png"}])
@@ -123,7 +123,7 @@ def test_context_does_not_put_base64_into_content():
 
 def test_context_images_survive_llm_format_as_text():
     """历史轮次进 LLM 时图片变成文字占位，不带 base64。"""
-    from core.context import Context
+    from core.runtime.context import Context
 
     ctx = Context()
     ctx.add_message("user", "看图", images=[{"path": "D:/x/a.png", "name": "a.png"}])

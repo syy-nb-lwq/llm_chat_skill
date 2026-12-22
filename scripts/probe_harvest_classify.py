@@ -17,8 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.skill_harvest import SkillDraftStore, harvest  # noqa: E402
-from core.skill_ledger import CompetenceLedger  # noqa: E402
+from core.skills.skill_harvest import SkillDraftStore, harvest  # noqa: E402
+from core.skills.skill_ledger import CompetenceLedger  # noqa: E402
 
 
 class FakeResult:

@@ -18,7 +18,7 @@
 
 import pytest
 
-from core import tool_health as th
+from core.policy import tool_health as th
 
 
 @pytest.fixture

@@ -10,8 +10,8 @@ import sys
 
 import pytest
 
-from core.agentkit.brief import AcceptanceCheck
-from core.convergence import (
+from core.subagents.agentkit.brief import AcceptanceCheck
+from core.runtime.convergence import (
     STOP_ACCEPTED,
     STOP_BUDGET_EXHAUSTED,
     STOP_CANNOT,
@@ -27,7 +27,7 @@ from core.convergence import (
     run_attempt,
     run_checks,
 )
-from core.step_ledger import StepLedger
+from core.runtime.step_ledger import StepLedger
 
 
 def _policy(**kw) -> AttemptPolicy:
@@ -117,7 +117,7 @@ def test_broken_checker_does_not_crash_batch(monkeypatch):
     bad = AcceptanceCheck(id="x", kind="file_exists", spec={"path": "/nope"})
     good = AcceptanceCheck(id="y", kind="artifact_min", spec={"count": 0})
 
-    original = "core.convergence._run_one"
+    original = "core.runtime.convergence._run_one"
 
     def boom(check, *a, **kw):
         if check.id == "x":

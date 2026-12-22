@@ -2,8 +2,8 @@
 import pytest
 from pathlib import Path
 
-from core.memory_db import MemoryDB, reset_memory_db
-from core.semantic_memory import SemanticMemoryStore, get_semantic_memory, reset_semantic_memory
+from core.memory.memory_db import MemoryDB, reset_memory_db
+from core.memory.semantic_memory import SemanticMemoryStore, get_semantic_memory, reset_semantic_memory
 from infra.embedding import MockEmbedding
 
 
@@ -294,7 +294,7 @@ class TestIntegration:
 
 def test_soft_delete_removes_fts_row(tmp_path):
     """软删除后 FTS 里不能残留这一行（否则索引随时间膨胀）。"""
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     db = MemoryDB(db_path=tmp_path / "memory.db")
     entry = db.add(type="context", content="用户偏好：回答要简短")
@@ -312,7 +312,7 @@ def test_soft_delete_removes_fts_row(tmp_path):
 
 def test_soft_delete_does_not_use_second_connection(tmp_path, monkeypatch):
     """主表标记与 FTS 摘除必须同一事务：不能再走 _remove_from_fts 的第二条连接。"""
-    from core.memory_db import MemoryDB
+    from core.memory.memory_db import MemoryDB
 
     db = MemoryDB(db_path=tmp_path / "memory.db")
     entry = db.add(type="context", content="会被同一事务清掉的一条")
