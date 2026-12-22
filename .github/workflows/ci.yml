@@ -73,6 +73,10 @@ jobs:
       - name: 异常处理棘轮
         run: python scripts/check_except_baseline.py
 
+      # 棘轮：跨层反向依赖与循环依赖团只减不增（对标 octop 的分层边界）。
+      - name: 模块边界棘轮
+        run: python scripts/check_import_boundaries.py
+
       # 模板里写一个 config 里没有的键，用户配了也静默无效。
       # 闸门要 import infra.config，lint job 之前只装 ruff，这里补上它需要的两个包。
       - name: Install config deps

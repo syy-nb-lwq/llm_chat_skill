@@ -1,0 +1,12 @@
+{
+  "banned_edges": [
+    "infra.logger -> core.exception_policy"
+  ],
+  "module_cycles": [],
+  "all_cycles": [
+    "agents.learning,agents.manager,agents.manager_planning,core.agentkit.sources,core.skill_harvest,core.subagents,core.tool_repair,skills.manager,tools.builtin,tools.hub,tools.meta_tools,tools.subagent_tool",
+    "core.memory_writer,core.profile_digest,core.profile_llm",
+    "core.path_resolver,core.workspace_view,tools.sources.mcp_source",
+    "tools.base,tools.search,tools.validation,tools.weather"
+  ]
+}
