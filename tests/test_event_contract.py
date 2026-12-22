@@ -3,12 +3,12 @@
 四道闸：
 
 1. **后端**：`emit()` / `push_event()` / `on_event()` / `_emit()` 里出现的事件名字面量，
-   必须在 `core/events.py` 里；
+   必须在 `core/runtime/events.py` 里；
 2. **前端**：`wsService.on()` / `wsService.off()` / `this._emit()` 里的事件名字面量，
    必须在事件契约里；
 3. **前端常量存在性**：`EV.XXX` 引用的键必须真实存在 —— JS 里 `on(undefined)`
    不会报错，只会让监听永远不触发，这是比写错字符串更隐蔽的失效；
-4. **同源**：`events.js` 必须等于用 `core/events.py` 重新生成的结果（禁止手改）。
+4. **同源**：`events.js` 必须等于用 `core/runtime/events.py` 重新生成的结果（禁止手改）。
 
 配套自测（`test_patterns_detect_literals`）保证上面几条真的能抓到东西 ——
 否则全部改成常量后扫描结果为空，"通过"就变成了假象。
@@ -136,7 +136,7 @@ def test_patterns_detect_literals():
 def test_backend_event_literals_are_declared():
     unknown = [item for item in _literal_backend_events() if item[2] not in ev_mod.ALL_EVENTS]
     assert not unknown, (
-        "以下后端事件名不在 core/events.py 中，请改用常量：\n"
+        "以下后端事件名不在 core/runtime/events.py 中，请改用常量：\n"
         + "\n".join(f"  {f}:{n}  {name}" for f, n, name in unknown)
     )
 
@@ -171,7 +171,7 @@ def test_events_js_is_in_sync_with_python():
     assert EVENTS_JS.exists(), "缺少 frontend/src/events.js，请运行 scripts/gen_events_js.py"
     expected = gen_events_js.render()
     assert EVENTS_JS.read_text(encoding="utf-8") == expected, (
-        "frontend/src/events.js 与 core/events.py 不一致，请重新运行 "
+        "frontend/src/events.js 与 core/runtime/events.py 不一致，请重新运行 "
         "`python scripts/gen_events_js.py`"
     )
 

@@ -1,7 +1,5 @@
 {
   "banned_edges": [],
   "module_cycles": [],
-  "all_cycles": [
-    "tools.base,tools.search,tools.validation,tools.weather"
-  ]
+  "all_cycles": []
 }

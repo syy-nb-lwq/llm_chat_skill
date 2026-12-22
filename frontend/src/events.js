@@ -1,5 +1,5 @@
-// 本文件由 scripts/gen_events_js.py 从 core/events.py 生成，请勿手改。
-// 改事件名请改 core/events.py，然后重新运行该脚本。
+// 本文件由 scripts/gen_events_js.py 从 core/runtime/events.py 生成，请勿手改。
+// 改事件名请改 core/runtime/events.py，然后重新运行该脚本。
 
 export const EV = Object.freeze({
   ACCEPTANCE_CHECK: 'acceptance_check',

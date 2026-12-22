@@ -1,4 +1,4 @@
-"""把 `core/events.py` 的事件名生成为 `frontend/src/events.js`。
+"""把 `core/runtime/events.py` 的事件名生成为 `frontend/src/events.js`。
 
 前端不能 import Python 常量，所以由脚本单向生成；生成结果提交进仓库，
 `tests/test_event_contract.py` 用 `--check` 模式校验它没被手改过、也没过期。
@@ -28,8 +28,8 @@ def _js_key(name: str) -> str:
 
 def render() -> str:
     lines = [
-        "// 本文件由 scripts/gen_events_js.py 从 core/events.py 生成，请勿手改。",
-        "// 改事件名请改 core/events.py，然后重新运行该脚本。",
+        "// 本文件由 scripts/gen_events_js.py 从 core/runtime/events.py 生成，请勿手改。",
+        "// 改事件名请改 core/runtime/events.py，然后重新运行该脚本。",
         "",
         "export const EV = Object.freeze({",
     ]
@@ -65,11 +65,11 @@ def main() -> int:
         actual = TARGET.read_text(encoding="utf-8")
         if actual != expected:
             print(
-                f"{TARGET} 与 core/events.py 不一致，请重新运行 scripts/gen_events_js.py",
+                f"{TARGET} 与 core/runtime/events.py 不一致，请重新运行 scripts/gen_events_js.py",
                 file=sys.stderr,
             )
             return 1
-        print("events.js 与 core/events.py 一致")
+        print("events.js 与 core/runtime/events.py 一致")
         return 0
 
     TARGET.parent.mkdir(parents=True, exist_ok=True)

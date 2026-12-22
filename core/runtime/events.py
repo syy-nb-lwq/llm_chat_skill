@@ -7,7 +7,7 @@
 改一个名字要全仓搜，漏掉任何一端都不会报错 —— 只是那个面板从此不动了。
 
 现在：
-- 后端**只能**从这里取常量（`from core.events import EV_THINKING`）；
+- 后端**只能**从这里取常量（`from core.runtime.events import EV_THINKING`）；
 - 前端由 `scripts/gen_events_js.py` 生成本文件对应的 `frontend/src/events.js`；
 - `tests/test_event_contract.py` 校验三件事：
   1. 后端出现的字面量事件名都在本模块里；

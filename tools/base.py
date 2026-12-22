@@ -1,7 +1,7 @@
 """工具协议"""
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 
 @dataclass
@@ -102,10 +102,13 @@ class Tool(ABC):
         实现收在 `tools/validation.py`，与 ToolHub 执行前用的是同一套规则 ——
         否则"注册表说合法、执行时说非法"会变成两个真相。
         返回 `(ok, 错误信息)`；需要**转换后**的参数请直接用 `validate_params()`。
-        """
-        from tools.validation import validate_params as _validate
 
-        ok, _, err = _validate(self.schema(), params)
+        校验器由 `tools/validation.py` 在导入时通过 `register_tool_validator()`
+        登记：`base` 不反向 import `validation`（否则两者成环）。
+        """
+        if _validator is None:
+            raise RuntimeError("参数校验器未登记：请先导入 tools.validation")
+        ok, _, err = _validator(self.schema(), params)
         return ok, err
 
 
@@ -141,26 +144,43 @@ class ToolRegistry:
         return [t.schema().to_dict() for t in self.all()]
 
 
+# 参数校验器（由 tools.validation 导入时登记）
+_validator: Optional[Callable[[ToolSchema, Dict[str, Any]], tuple]] = None
+
+
+def register_tool_validator(fn: Callable[[ToolSchema, Dict[str, Any]], tuple]) -> None:
+    """登记参数校验实现。
+
+    校验规则住在 `tools/validation.py`，但 `Tool.validate_params` 要用它 ——
+    直接 import 会让 `tools.base` 与 `tools.validation` 互相依赖成环，
+    所以改成"实现方在导入时把自己登记进来"。
+    """
+    global _validator
+    _validator = fn
+
+
 # 全局单例
 _registry: Optional[ToolRegistry] = None
+
+# 内置工具注册回调（由 tools/__init__.py 登记；base 不 import 具体工具，避免成环）
+_registry_bootstraps: List[Callable[[ToolRegistry], None]] = []
+
+
+def register_registry_bootstrap(fn: Callable[[ToolRegistry], None]) -> None:
+    """登记注册表 bootstrap 回调（同一函数重复登记只保留一次）。"""
+    if fn not in _registry_bootstraps:
+        _registry_bootstraps.append(fn)
 
 
 def get_tool_registry() -> ToolRegistry:
     global _registry
     if _registry is None:
         _registry = ToolRegistry()
-        _register_builtins(_registry)
+        for fn in _registry_bootstraps:
+            fn(_registry)
     return _registry
 
 
 def reset_tool_registry():
     global _registry
     _registry = None
-
-
-def _register_builtins(reg: ToolRegistry):
-    """注册内置工具(延迟 import 避免循环)"""
-    from tools.weather import WeatherTool
-    from tools.search import SearchTool
-    reg.register(WeatherTool())
-    reg.register(SearchTool())

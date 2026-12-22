@@ -26,7 +26,7 @@ import difflib
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
-from tools.base import ToolParam, ToolSchema
+from tools.base import ToolParam, ToolSchema, register_tool_validator
 
 #: schema 里可能出现的类型别名（LLM 生成的工具常写 Python 类型名）
 _TYPE_ALIASES = {
@@ -309,3 +309,7 @@ def validate_params(
     if errors:
         return False, out, "；".join(errors)
     return True, out, ""
+
+
+# 把校验器登记给 tools.base：`Tool.validate_params` 与 ToolHub 共用同一套规则。
+register_tool_validator(validate_params)
