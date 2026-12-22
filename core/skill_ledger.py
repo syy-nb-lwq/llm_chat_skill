@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from infra.logger import get_logger
+from infra.paths import MEMORY_DIR
 
 #: 攒够几次成功观察，才允许把档案晋升成技能。
 #: 3 而不是 2：两次可能只是同一批工作的两半，三次才像"一类事"。
@@ -72,7 +73,7 @@ class CompetenceLedger:
 
     def __init__(self, path: Optional[Path] = None):
         if path is None:
-            path = Path(__file__).parent.parent / "memory" / "skills" / "ledger.json"
+            path = MEMORY_DIR / "skills" / "ledger.json"
         self.path = Path(path)
         self.logger = get_logger()
         self._lock = threading.RLock()

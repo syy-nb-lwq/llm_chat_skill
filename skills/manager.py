@@ -10,6 +10,7 @@ from infra.logger import get_logger
 from skills.loader import SkillLoader
 from skills.models import Skill
 from skills.registry import SkillConflictError, SkillRegistry
+from infra.paths import REPO_ROOT
 
 
 def _bump_version(version: str) -> str:
@@ -38,9 +39,8 @@ class SkillStore:
 
     def __init__(self, path: str = None):
         if path is None:
-            root = Path(__file__).parent.parent
-            base = root / "skills"
-            extras = [root / "backend" / "skills"]
+            base = REPO_ROOT / "skills"
+            extras = []
         else:
             base = Path(path)
             extras = []

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from core.exception_policy import downgrade
+from infra.paths import REPO_ROOT
 
 
 @dataclass
@@ -78,7 +79,7 @@ def authorized_roots() -> List[Path]:
     或首次解析时调用，开销可以忽略。
     """
     roots: List[Path] = []
-    app_root = Path(__file__).resolve().parent.parent
+    app_root = REPO_ROOT
 
     try:
         from tools.script_writer import workspace_dir

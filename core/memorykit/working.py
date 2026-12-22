@@ -51,6 +51,7 @@ from typing import Any, Dict, List, Optional
 
 from infra.logger import get_logger
 from core.exception_policy import downgrade
+from infra.paths import MEMORY_DIR
 
 #: 单个值 / 槽位总数的上限（工作记忆不能变成第二个数据库）
 MAX_VALUE_CHARS = 4000
@@ -206,7 +207,7 @@ class WorkingMemory:
         """
         try:
             root = Path(directory) if directory else (self.dump_dir or (
-                Path(__file__).resolve().parent.parent.parent / "memory" / "turns"
+                MEMORY_DIR / "turns"
             ))
             root.mkdir(parents=True, exist_ok=True)
             name = self.execution_id or f"turn-{int(self.created_at * 1000)}"

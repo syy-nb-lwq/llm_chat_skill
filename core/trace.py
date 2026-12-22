@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from infra.logger import get_logger
+from infra.paths import MEMORY_DIR
 
 
 #: 阶段名常量(避免各处写字符串写错)
@@ -87,7 +88,7 @@ class TraceRecorder:
 
     def __init__(self, path: Optional[Path] = None, enabled: bool = True):
         if path is None:
-            path = Path(__file__).resolve().parent.parent / "memory" / "audit" / "traces.jsonl"
+            path = MEMORY_DIR / "audit" / "traces.jsonl"
         self.path = path
         self.enabled = bool(enabled)
         self.logger = get_logger()

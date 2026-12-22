@@ -48,6 +48,7 @@ from typing import Any, Dict, List, Optional
 from infra.logger import get_logger
 from core.skill_ledger import get_ledger, normalize_key
 from skills.models import Skill, SkillStep
+from infra.paths import MEMORY_DIR
 
 
 #: 至少用到这么多个**不同**工具，才值得当方法论
@@ -263,7 +264,7 @@ class SkillDraftStore:
 
     def __init__(self, base_path: Optional[Path] = None):
         if base_path is None:
-            base_path = Path(__file__).parent.parent / "memory" / "skills" / "drafts"
+            base_path = MEMORY_DIR / "skills" / "drafts"
         self.base = Path(base_path)
         self.logger = get_logger()
 

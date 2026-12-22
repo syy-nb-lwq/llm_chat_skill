@@ -48,6 +48,7 @@ from core.text_match import score_fragments as _score_fragments
 from infra.config import get_self_evolution_enabled
 from infra.logger import get_logger
 from core.exception_policy import downgrade
+from infra.paths import MEMORY_DIR
 
 #: hints 与当前输入的相关度门槛(命中查询片段的 20%,与检索通道保持一致)
 _HINT_MIN_SCORE = 0.2
@@ -162,7 +163,7 @@ class MemoryStore:
 
     def __init__(self, base_path: Optional[Path] = None):
         if base_path is None:
-            base_path = Path(__file__).parent.parent / "memory"
+            base_path = MEMORY_DIR
         self.base = Path(base_path)
         #: 与画像同库不同表 —— 这样"画像 ⋈ 经验"能一条 SQL 查完，
         #: 备份也只有一个文件（见 docs/20 的动机）。

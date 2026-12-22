@@ -41,6 +41,7 @@ from typing import Any, Dict, Optional
 
 from infra.logger import get_logger
 from core.exception_policy import downgrade
+from infra.paths import MEMORY_DIR
 
 # ===== 统一事件名 =====
 
@@ -72,7 +73,7 @@ EVENT_SUBAGENT_DONE = "subagent_done"
 
 def audit_dir() -> Path:
     """审计目录（`memory/audit/`）。不存在就建。"""
-    root = Path(__file__).resolve().parent.parent / "memory" / "audit"
+    root = MEMORY_DIR / "audit"
     try:
         root.mkdir(parents=True, exist_ok=True)
     except Exception as exc:

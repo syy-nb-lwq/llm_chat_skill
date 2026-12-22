@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
 from infra.auth import require_auth
 from infra.config import config
 from infra.logger import get_logger
+from infra.paths import MEMORY_DIR
 
 logger = get_logger()
 
@@ -19,7 +19,7 @@ async def list_reflections():
     if not config.self_evolution_enabled:
         raise HTTPException(status_code=403, detail="self evolution disabled")
 
-    base = Path(__file__).resolve().parents[2] / "memory" / "reflections"
+    base = MEMORY_DIR / "reflections"
     if not base.exists():
         return {"reflections": []}
 

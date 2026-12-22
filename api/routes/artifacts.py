@@ -10,6 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from infra.logger import get_logger
+from infra.paths import MEMORY_DIR
 
 logger = get_logger()
 
@@ -17,7 +18,7 @@ from core.workspace_paths import ERR_RESERVED, WorkspacePathError, guard_write, 
 
 router = APIRouter()
 
-_ARTIFACT_ROOT = Path(__file__).resolve().parents[2] / "memory" / "workspace"
+_ARTIFACT_ROOT = MEMORY_DIR / "workspace"
 
 _ARTIFACT_MEDIA_HINTS = {
     ".mp4": "video/mp4",
@@ -157,7 +158,7 @@ async def download_artifact(name: str, request: Request, download: bool = False)
         },
     )
 
-_UPLOAD_ROOT = Path(__file__).resolve().parents[2] / "memory" / "uploads"
+_UPLOAD_ROOT = MEMORY_DIR / "uploads"
 
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 

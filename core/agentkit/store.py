@@ -30,9 +30,10 @@ from typing import Any, Dict, List, Optional
 from core.sqlite_util import connect
 from core.exception_policy import downgrade
 from infra.logger import get_logger
+from infra.paths import MEMORY_DIR
 
 #: 默认库路径：`<repo>/memory/orchestration.db`
-DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "memory" / "orchestration.db"
+DEFAULT_DB_PATH = MEMORY_DIR / "orchestration.db"
 
 #: 快照结构版本。改结构必须 +1，且 `runtime.from_snapshot` 会拒绝旧版本（不做静默迁移）
 SNAPSHOT_VERSION = 1

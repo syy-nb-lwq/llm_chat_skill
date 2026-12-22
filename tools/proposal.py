@@ -49,6 +49,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from infra.logger import get_logger
 from core.exception_policy import downgrade
+from infra.paths import MEMORY_DIR
 
 
 #: 工具名规则：小写字母开头，允许数字和下划线
@@ -491,7 +492,7 @@ class ToolProposalStore:
 
     def __init__(self, base_path: Optional[Path] = None):
         if base_path is None:
-            base_path = Path(__file__).parent.parent / "memory" / "tools"
+            base_path = MEMORY_DIR / "tools"
         self.base = Path(base_path)
         self.proposals_dir = self.base / "proposals"
         self.logger = get_logger()

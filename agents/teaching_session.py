@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from infra.logger import get_logger
+from infra.paths import MEMORY_DIR
 
 
 class TeachingStatus:
@@ -87,7 +88,7 @@ class TeachingSessionStore:
 
     def __init__(self, base_path: Optional[Path] = None):
         if base_path is None:
-            base_path = Path(__file__).resolve().parent.parent / "memory" / "teachings"
+            base_path = MEMORY_DIR / "teachings"
         self.base = Path(base_path)
         self.base.mkdir(parents=True, exist_ok=True)
         self.logger = get_logger()

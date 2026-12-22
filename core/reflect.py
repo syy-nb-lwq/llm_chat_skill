@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from infra.config import get_self_evolution_enabled
 from infra.logger import get_logger
+from infra.paths import MEMORY_DIR
 
 
 @dataclass
@@ -262,10 +263,9 @@ class SelfReflectLoop:
 
     def _save_report(self, report: ReflectionReport):
         """保存反思报告"""
-        from pathlib import Path
         import json
 
-        base = Path(__file__).parent.parent / "memory" / "reflections"
+        base = MEMORY_DIR / "reflections"
         base.mkdir(parents=True, exist_ok=True)
 
         month_dir = base / datetime.now().strftime("%Y-%m")

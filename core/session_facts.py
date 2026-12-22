@@ -29,6 +29,7 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Optional
+from infra.paths import MEMORY_DIR
 
 #: 目录名（相对仓库根）
 _STATE_DIRNAME = "_state"
@@ -58,7 +59,7 @@ def _workspace_root() -> Path:
 
         return Path(workspace_dir())
     except (ImportError, OSError):
-        return Path(__file__).resolve().parent.parent / "memory" / "workspace"
+        return MEMORY_DIR / "workspace"
 
 
 def fact_dir(session_id: str) -> Path:

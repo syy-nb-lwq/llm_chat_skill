@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional
 
 from infra.logger import get_logger
 from core.exception_policy import downgrade
+from infra.paths import MEMORY_DIR
 
 
 #: 至少要有这么多样本，才允许判"不健康"（避免用两次失败就下结论）
@@ -111,7 +112,7 @@ class ToolHealthStore:
 
     def __init__(self, base_path: Optional[Path] = None):
         if base_path is None:
-            base_path = Path(__file__).parent.parent / "memory" / "tools"
+            base_path = MEMORY_DIR / "tools"
         self.base = Path(base_path)
         self.ledger = self.base / "health.jsonl"
         self.gaps = self.base / "gaps.jsonl"

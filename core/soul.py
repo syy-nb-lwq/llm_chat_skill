@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from infra.logger import get_logger
+from infra.paths import SOUL_PATH
 
 
 @dataclass
@@ -87,7 +88,7 @@ class SoulLoader:
     
     def __init__(self, soul_path: Optional[Path] = None):
         if soul_path is None:
-            soul_path = Path(__file__).parent.parent / "soul" / "SOUL.md"
+            soul_path = SOUL_PATH
         self.soul_path = soul_path
         self.logger = get_logger()
         self._cached_soul: Optional[Soul] = None

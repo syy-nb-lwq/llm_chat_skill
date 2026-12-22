@@ -55,6 +55,7 @@ from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from core.exception_policy import downgrade
 from core.workspace_paths import WorkspacePathError, guard_write, real, within
+from infra.paths import REPO_ROOT
 
 
 # ===== 默认限制 =====
@@ -121,7 +122,7 @@ def format_findings(findings: List[Finding]) -> str:
 
 
 def _module_root() -> Path:
-    return Path(__file__).parent.parent
+    return REPO_ROOT
 
 
 def _workspace_dir() -> Path:

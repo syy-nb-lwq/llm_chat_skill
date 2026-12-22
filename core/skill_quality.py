@@ -49,6 +49,7 @@ from typing import Dict, List, Optional, Set
 
 from infra.logger import get_logger
 from core.exception_policy import downgrade
+from infra.paths import MEMORY_DIR
 
 
 # ===== 降级阈值(可配) =====
@@ -247,8 +248,7 @@ class SkillQualityStore:
 
     def __init__(self, base_path: Optional[Path] = None):
         if base_path is None:
-            root = Path(__file__).parent.parent
-            base_path = root / "memory" / "skills"
+            base_path = MEMORY_DIR / "skills"
         self.base_path = Path(base_path)
         self.file = self.base_path / "quality.jsonl"
         self.logger = get_logger()

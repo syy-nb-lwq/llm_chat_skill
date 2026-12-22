@@ -7,12 +7,12 @@ HTTP 层（api/app.py）只通过 lifespan 调用这里的 `startup(app)` / `shu
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 from api.websocket import register_handlers
 from core.session import sessions
 from infra.config import ConfigError, config
 from infra.logger import get_logger
+from infra.paths import REPO_ROOT
 
 logger = get_logger()
 
@@ -64,7 +64,7 @@ async def startup(app):
         hub.register_source(
             create_python_source(
                 name="builtin",
-                directories=[str(Path(__file__).resolve().parents[1] / "tools")],
+                directories=[str(REPO_ROOT / "tools")],
             )
         )
     except ValueError:

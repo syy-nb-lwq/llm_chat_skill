@@ -36,6 +36,7 @@ from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from core.exception_policy import downgrade
 from core.workspace_paths import WorkspacePathError, guard_write, real
+from infra.paths import REPO_ROOT
 
 
 #: 拒绝登记的文件名模式（大小写不敏感）
@@ -62,7 +63,7 @@ def _is_sensitive(name: str) -> bool:
 def _authorized_roots() -> List[Path]:
     """可登记的来源根目录：产物目录 + MCP 授权目录，**排除应用自身目录**。"""
     roots: List[Path] = []
-    app_root = Path(__file__).resolve().parent.parent
+    app_root = REPO_ROOT
 
     try:
         from tools.script_writer import workspace_dir

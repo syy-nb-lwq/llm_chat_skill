@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import List
 from core.exception_policy import downgrade
+from infra.paths import REPO_ROOT
 
 
 
@@ -60,7 +61,7 @@ PER_ROOT_MAX = 25
 _SKIP_SUFFIXES = (".log", ".err", ".pyc", ".tmp", ".lock", ".swp")
 
 #: 应用自身的安装目录 —— 它不是用户的数据，别混进清单
-_APP_ROOT = Path(__file__).resolve().parent.parent
+_APP_ROOT = REPO_ROOT
 
 
 def _human_size(n: float) -> str:

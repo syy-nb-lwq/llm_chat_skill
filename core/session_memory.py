@@ -33,6 +33,7 @@ from core import sqlite_util
 from core.text_match import query_fragments as _query_fragments
 from core.text_match import score_fragments as _score_fragments
 from core.exception_policy import downgrade
+from infra.paths import MEMORY_DIR
 
 
 DEFAULT_TENANT = "default"
@@ -230,7 +231,7 @@ class SessionMemoryStore:
 
     def __init__(self, db_path: Optional[Path] = None):
         if db_path is None:
-            db_path = Path(__file__).parent.parent / "memory" / "sessions.db"
+            db_path = MEMORY_DIR / "sessions.db"
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.logger = get_logger()

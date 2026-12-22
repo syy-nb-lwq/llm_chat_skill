@@ -34,6 +34,7 @@ from infra.logger import get_logger
 from tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from core.exception_policy import downgrade
 from core.workspace_paths import WorkspacePathError, guard_write, validate_rel
+from infra.paths import MEMORY_DIR
 
 
 MAX_SCRIPT_CHARS = 200_000
@@ -43,7 +44,7 @@ ALLOWED_SUFFIXES = (".py", ".sh", ".bat", ".ps1", ".js", ".ts", ".sql", ".txt", 
 
 def workspace_dir() -> Path:
     """agent 的可写工作区。"""
-    root = Path(__file__).parent.parent / "memory" / "workspace"
+    root = MEMORY_DIR / "workspace"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
