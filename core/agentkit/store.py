@@ -27,7 +27,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from core.sqlite_util import connect
+from core import sqlite_util
 from core.exception_policy import downgrade
 from infra.logger import get_logger
 from infra.paths import MEMORY_DIR
@@ -129,7 +129,7 @@ class OrchestrationStore:
         if self._schema_ready:
             return True
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 for stmt in _SCHEMA:
                     conn.execute(stmt)
                 conn.commit()
@@ -167,7 +167,7 @@ class OrchestrationStore:
             return False
 
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 # created_at 只在首次插入时写入 —— 用 COALESCE 保留原值
                 conn.execute(
@@ -196,7 +196,7 @@ class OrchestrationStore:
         """只更新心跳（长任务期间调用，避免被判过期）。"""
         now = time.time()
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 cur = conn.execute(
                     "UPDATE orchestration_run SET heartbeat_at=?, updated_at=? "
                     "WHERE session_id=? AND plan_id=?",
@@ -212,7 +212,7 @@ class OrchestrationStore:
         """收尾：把批次标成 finished / failed / abandoned。"""
         now = time.time()
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 cur = conn.execute(
                     "UPDATE orchestration_run SET status=?, heartbeat_at=?, updated_at=? "
                     "WHERE session_id=? AND plan_id=?",
@@ -235,7 +235,7 @@ class OrchestrationStore:
         """读一个批次。返回 `{plan_id,status,owner_pid,heartbeat_at,created_at,
         updated_at,snapshot}`；不存在/损坏返回 None（不抛）。"""
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 conn.row_factory = sqlite3.Row
                 row = conn.execute(
                     "SELECT * FROM orchestration_run WHERE session_id=? AND plan_id=?",
@@ -261,7 +261,7 @@ class OrchestrationStore:
             return 0
         cutoff = time.time() - float(days) * 86400
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 rows = conn.execute(
                     "SELECT session_id, plan_id FROM orchestration_run "
                     "WHERE status NOT IN (?, ?) AND updated_at < ? LIMIT ?",
@@ -316,7 +316,7 @@ class OrchestrationStore:
         if not row:
             return 0
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 n = self._write_projection(
                     conn, str(session_id), str(plan_id),
@@ -336,7 +336,7 @@ class OrchestrationStore:
         if not self.ensure_schema():
             return []
         try:
-            with closing(connect(self.db_path)) as conn:
+            with closing(sqlite_util.connect(self.db_path)) as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
                     "SELECT * FROM orchestration_run "
