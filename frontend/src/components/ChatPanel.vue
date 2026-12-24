@@ -70,6 +70,54 @@
             @click="sendMessage(opt)"
           >{{ opt }}</button>
         </div>
+        <!-- 结构化决策卡:重大决策需用户拍板，推荐项仅高亮不自动执行 -->
+        <div
+          v-if="msg.decision && msg.decision.options && msg.decision.options.length"
+          class="decision-card"
+          :class="{ 'decision-major': msg.decision.risk === 'major', 'decision-done': msg.decision.resolved }"
+        >
+          <div class="decision-head">
+            <span class="decision-badge">
+              {{ msg.decision.risk === 'major' ? '重大决策 · 需你确认' : '请选择方案' }}
+            </span>
+            <span v-if="msg.decision.resolved" class="decision-picked">
+              已选择：{{ msg.decision.resolvedLabel }}
+            </span>
+          </div>
+          <div class="decision-question">{{ msg.decision.question }}</div>
+          <div class="decision-options">
+            <button
+              v-for="opt in msg.decision.options"
+              :key="opt.id"
+              class="decision-opt"
+              :class="{ recommended: opt.recommended }"
+              :disabled="!connected || msg.decision.resolved"
+              @click="chooseDecision(msg.decision, opt)"
+            >
+              <div class="decision-opt-title">
+                <span>{{ opt.label }}</span>
+                <span v-if="opt.recommended" class="decision-rec">推荐</span>
+              </div>
+              <div v-if="opt.description" class="decision-opt-desc">{{ opt.description }}</div>
+              <div v-if="opt.consequence" class="decision-opt-consequence">影响：{{ opt.consequence }}</div>
+            </button>
+          </div>
+          <div v-if="!msg.decision.resolved" class="decision-custom">
+            <input
+              v-model="customDecision[msg.decision.decision_id]"
+              class="decision-custom-input"
+              type="text"
+              placeholder="我有别的想法，直接输入…"
+              :disabled="!connected"
+              @keyup.enter="submitCustomDecision(msg.decision)"
+            />
+            <button
+              class="decision-custom-btn"
+              :disabled="!connected || !customDecision[msg.decision.decision_id]"
+              @click="submitCustomDecision(msg.decision)"
+            >按我的想法继续</button>
+          </div>
+        </div>
         <!--
           回答反馈:「👍 / 👎」是自演化最可靠的质量信号。
           关联靠 message_final 事件带的 execution_id。
@@ -239,10 +287,12 @@ export default {
     /** 当前会话 id —— 上传按会话分目录，将来删会话能整批清掉 */
     sessionId: { type: String, default: '' },
   },
-  emits: ['send', 'new-session', 'feedback'],
+  emits: ['send', 'decision', 'new-session', 'feedback'],
   data() {
     return {
       inputMessage: '',
+      /** 每张决策卡的自定义意见草稿（按 decision_id 隔离） */
+      customDecision: {},
       md: new MarkdownIt({ html: false, linkify: true, typographer: true, breaks: true }),
       /** 已上传、等着随下一条消息发出去的附件 */
       attachments: [],
@@ -506,6 +556,31 @@ export default {
       this.attachments = []
       this.uploadError = ''
     },
+    // 决策卡点选：把 option_id 一并带回，避免靠文本猜
+    chooseDecision(decision, opt) {
+      if (!decision || !opt || decision.resolved) return
+      decision.resolved = true
+      decision.resolvedLabel = opt.label
+      this.$emit('decision', {
+        decision_id: decision.decision_id,
+        option_id: opt.id,
+        label: opt.label,
+      })
+    },
+    // 决策卡自定义意见：与点选等价，用户永远可以提出自己的想法
+    submitCustomDecision(decision) {
+      if (!decision || decision.resolved) return
+      const text = String(this.customDecision[decision.decision_id] || '').trim()
+      if (!text) return
+      decision.resolved = true
+      decision.resolvedLabel = text
+      this.$emit('decision', {
+        decision_id: decision.decision_id,
+        option_id: '',
+        label: text,
+      })
+      this.customDecision[decision.decision_id] = ''
+    },
     // 回答反馈:👍 / 👎
     sendFeedback(msg, accepted) {
       if (!msg || !msg.execution_id) return
@@ -739,6 +814,136 @@ export default {
   color: #fff;
 }
 .clarify-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 结构化决策卡（docs/46） */
+.decision-card {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  max-width: 92%;
+}
+.decision-major {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+.decision-done {
+  opacity: 0.65;
+}
+.decision-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.decision-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.decision-major .decision-badge {
+  background: var(--danger);
+  color: #fff;
+}
+.decision-picked {
+  font-size: 12px;
+  color: var(--success);
+}
+.decision-question {
+  margin: 8px 0 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.decision-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.decision-opt {
+  text-align: left;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.decision-opt:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.decision-opt.recommended {
+  border-color: var(--primary);
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.decision-opt:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+.decision-opt-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.decision-rec {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.decision-opt-desc {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.decision-opt-consequence {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--warn);
+}
+.decision-custom {
+  display: flex;
+  gap: 6px;
+  margin-top: 9px;
+}
+.decision-custom-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.decision-custom-btn {
+  padding: 6px 11px;
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.decision-custom-btn:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.decision-custom-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

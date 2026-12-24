@@ -69,6 +69,7 @@
         :activity="activity"
         :session-id="activeSessionId"
         @send="onSend"
+        @decision="onDecisionChoice"
         @new-session="createSession"
         @feedback="sendFeedback"
       />
@@ -248,6 +249,9 @@ export default {
 
       // 意图不明时的澄清请求(带候选项)
       this._on(EV.CLARIFICATION_REQUEST, (payload) => this.handleClarification(payload))
+      // 需要用户拍板的决策卡（docs/46）
+      this._on(EV.DECISION_REQUEST, (payload) => this.handleDecisionRequest(payload))
+      this._on(EV.DECISION_RESOLVED, (payload) => this.handleDecisionResolved(payload))
 
       // 错误
       this._on(EV.ERROR, (payload) => this.handleError(payload))
@@ -375,6 +379,53 @@ export default {
       }
     },
 
+    // 决策卡:按 decision_id 幂等挂到当前助手气泡上（重连/重放不重复渲染）
+    handleDecisionRequest(payload) {
+      const did = payload && payload.decision_id
+      if (!did) return
+      const exists = this.messages.some((m) => m.decision && m.decision.decision_id === did)
+      if (exists) return
+      const decision = {
+        ...payload,
+        options: (payload && payload.options) || [],
+        resolved: false,
+        resolvedLabel: '',
+      }
+      if (this.pendingIndex >= 0 && this.messages[this.pendingIndex]?.role === 'assistant') {
+        this.$set
+          ? this.$set(this.messages[this.pendingIndex], 'decision', decision)
+          : (this.messages[this.pendingIndex].decision = decision)
+      } else {
+        this.messages.push({
+          role: 'assistant',
+          content: (payload && payload.question) || '',
+          decision,
+        })
+      }
+    },
+
+    // 决策被消费:收起卡片并记入步骤流
+    handleDecisionResolved(payload) {
+      const did = payload && payload.decision_id
+      const label = (payload && payload.choice_label) || '自定义意见'
+      for (const m of this.messages) {
+        if (m.decision && m.decision.decision_id === did) {
+          m.decision.resolved = true
+          m.decision.resolvedLabel = label
+        }
+      }
+      this.addStep('decision_resolved', { decision_id: did, choice_label: label })
+    },
+
+    // 用户在决策卡片上点选或输入自己的意见
+    onDecisionChoice(payload) {
+      if (!payload || !payload.decision_id) return
+      this.onSend(payload.label, [], {
+        decision_id: payload.decision_id,
+        option_id: payload.option_id || '',
+      })
+    },
+
     // 技能学习完成:展示 toast + 自动刷新技能列表 + 切到 skills 标签
     async handleSkillLearned(payload) {
       this.recentLearned = payload
@@ -386,13 +437,13 @@ export default {
       setTimeout(() => { this.recentLearned = null }, 4000)
     },
 
-    onSend(text, images) {
+    onSend(text, images, decisionMeta = null) {
       // images: 用户这一轮粘贴/上传的图片（只放路径，base64 由后端读文件时现拼）
       this.messages.push({ role: 'user', content: text, images: images || [] })
       this.pendingIndex = -1
       this.turnInFlight = true
       this.startTurn('')
-      wsService.chat(text, images)
+      wsService.chat(text, images, decisionMeta)
     },
 
     // ===== 会话列表 =====

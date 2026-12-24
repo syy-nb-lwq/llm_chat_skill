@@ -37,6 +37,8 @@ class PlanResult:
     goal_done: bool = True
     #: 还没做完什么（goal_done=False 时给下一轮看的提示）
     remaining_note: str = ""
+    #: 需要用户拍板的结构化决策（docs/46）。非空时本轮不执行任何工具任务。
+    decision_request: Optional[Dict[str, Any]] = None
 
 
 class IntentType:

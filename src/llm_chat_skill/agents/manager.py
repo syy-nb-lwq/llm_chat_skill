@@ -178,6 +178,31 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         # 规划也没产出 → 兜底
         return self._fallback_plan(decision)
 
+    async def _plan_decision_resume(
+        self,
+        user_input: str,
+        context: Optional[Context],
+        shared: Dict[str, Any],
+    ) -> Optional[PlanResult]:
+        """用户已对决策卡拍板（点选或自由表达）→ 带决议约束续做原任务。"""
+        meta = getattr(context, "metadata", None) or {}
+        resolution = meta.get("decision_resolution")
+        if not isinstance(resolution, dict):
+            return None
+        block = str(resolution.get("constraint_block") or "").strip()
+        if not block:
+            return None
+        meta.pop("decision_resolution", None)   # 消费即清空，防止跨轮复用
+        self.logger.info("Manager", "用户已拍板决策，按所选方案续做原任务")
+        plan = await self._llm_plan(
+            user_input, context, intent_hint=None, constraint_block=block, **shared
+        )
+        if plan is None:
+            return self._fallback_plan(None)
+        return await self._ensure_verified(
+            plan, user_input, context, intent_hint=None, **shared
+        )
+
     async def _plan_confirm_resume(
         self,
         user_input: str,
@@ -198,6 +223,11 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
            劫持成执行指令是更糟的事；
         2. 开关 `CONFIRM_RESUME_ENABLED` 开着（万一误判，一键退回原行为）。
         """
+        # 用户已对决策卡拍板 → 优先于普通「确认上一轮方案」短路
+        resumed_decision = await self._plan_decision_resume(user_input, context, shared)
+        if resumed_decision is not None:
+            return resumed_decision
+
         pending = pending_action_from_context(context)
         if not pending or not confirm_resumes_pending(user_input, pending):
             return None

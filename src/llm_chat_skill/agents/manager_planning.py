@@ -376,8 +376,28 @@ class ManagerPlanningMixin:
     ) -> PlanResult:
         """把规划模型的输出翻成 `PlanResult`。
 
-        四条出口（顺序即优先级）：重试 → 有工具任务 → 只有技能 → 直答/澄清。
+        五条出口（顺序即优先级）：决策卡 → 重试 → 有工具任务 → 只有技能 → 直答/澄清。
         """
+        # 决策卡优先于一切工具任务：模型同时输出 decision 与 tool_tasks 时也只发卡。
+        raw_decision = llm_plan.get("decision")
+        if raw_decision:
+            from llm_chat_skill.core.intents.decision import DecisionRequest
+
+            req = DecisionRequest.from_dict(raw_decision)
+            if req is not None:
+                self.logger.info(
+                    "Manager", f"L2 输出决策卡: {req.question}(推荐 {req.recommended_id})"
+                )
+                return PlanResult(
+                    intent=IntentType.TASK,
+                    intent_detail=req.reason or "需要用户拍板",
+                    tool_tasks=[],
+                    intent_layer="L1" if intent_hint is not None else "L2",
+                    intent_confidence=intent_hint.confidence if intent_hint else 0.0,
+                    intent_slots=dict(intent_hint.slots) if intent_hint else {},
+                    decision_request=req.to_dict(),
+                )
+
         selected_skill = self._resolve_skill(
             llm_plan.get("selected_skill") or "", enriched_input
         )

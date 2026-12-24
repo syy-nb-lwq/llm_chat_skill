@@ -332,9 +332,13 @@ class WsService {
    * `images` 是这一轮的图片（只放路径，不放 base64）—— 后端把文件读出来
    * 转成 OpenAI 兼容的 image_url content，规划层和回答层都能看见图。
    */
-  chat(message, images = []) {
+  chat(message, images = [], decisionMeta = null) {
     const payload = { content: message }
     if (images && images.length) payload.images = images
+    if (decisionMeta && decisionMeta.decision_id) {
+      payload.decision_id = decisionMeta.decision_id
+      if (decisionMeta.option_id) payload.option_id = decisionMeta.option_id
+    }
     this._publish(`chat/${this.clientId}`, payload)
   }
 

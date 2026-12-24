@@ -41,6 +41,8 @@ class TurnContext:
     #: 本轮附带的图片（用户粘的图）。**只放路径**，真图在拼 LLM 消息时读磁盘。
     #: 规划和回答两层都要带图 —— 规划层要"看得见图"才知道该调什么工具。
     images: List[Dict[str, Any]] = field(default_factory=list)
+    #: 前端附带的交互元数据（如决策卡 decision_id / option_id），旧客户端可为空
+    client_meta: Dict[str, Any] = field(default_factory=dict)
 
     #: 事件派发器（同步闭包，内部把异步回调塞进 `pending_async` 串行执行）
     emit: Callable[[str, dict], None] = field(default=lambda event, payload: None)

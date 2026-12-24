@@ -48,8 +48,10 @@ EV_MESSAGE_DELTA = "message_delta"
 EV_MESSAGE_FINAL = "message_final"
 EV_ERROR = "error"
 
-# --- 澄清与教学 ---
+# --- 澄清、决策与教学 ---
 EV_CLARIFICATION_REQUEST = "clarification_request"
+EV_DECISION_REQUEST = "decision_request"
+EV_DECISION_RESOLVED = "decision_resolved"
 EV_TEACHING_INTERACTIVE = "teaching_interactive"
 EV_SKILL_LEARNED = "skill_learned"
 
@@ -99,6 +101,8 @@ STREAM_EVENTS: FrozenSet[str] = frozenset({
     EV_MESSAGE_FINAL,
     EV_ERROR,
     EV_CLARIFICATION_REQUEST,
+    EV_DECISION_REQUEST,
+    EV_DECISION_RESOLVED,
     EV_TEACHING_INTERACTIVE,
     EV_SKILL_LEARNED,
     EV_GOAL_ROUND,

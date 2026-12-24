@@ -58,6 +58,8 @@ export default {
         error: '❌',
         skill_learned: '✨',
         clarification_request: '❓',
+        decision_request: '⚖️',
+        decision_resolved: '✅',
       }
       return icons[event] || '•'
     },
@@ -88,6 +90,10 @@ export default {
           return `${p.name} v${p.version} | 步骤 ${p.step_count} | ${(p.patterns||[]).join(', ')}`
         case 'clarification_request':
           return `澄清: ${p.question || ''}${(p.options||[]).length ? ' | 选项: ' + p.options.join(', ') : ''}`
+        case 'decision_request':
+          return `决策[${p.risk === 'major' ? '重大' : '普通'}]: ${p.question || ''} | ${(p.options || []).map((o) => o.label).join(' / ')}`
+        case 'decision_resolved':
+          return `已拍板: ${p.choice_label || ''}`
         default:
           return ''
       }

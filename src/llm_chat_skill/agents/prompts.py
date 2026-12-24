@@ -108,6 +108,32 @@ def build_plan_schema(tools: List[str]) -> Dict:
                     "required": ["type", "params"],
                 },
             },
+            # 需要用户拍板时输出 decision，并把 tool_tasks 置空（docs/46）
+            "decision": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "risk": {"type": "string", "enum": ["normal", "major"]},
+                    "options": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "label": {"type": "string"},
+                                "description": {"type": "string"},
+                                "consequence": {"type": "string"},
+                                "recommended": {"type": "boolean"},
+                            },
+                            "required": ["id", "label"],
+                        },
+                    },
+                    "recommended_id": {"type": "string"},
+                    "pending_action": {"type": "object"},
+                },
+                "required": ["question", "options"],
+            },
         },
         "required": ["tool_tasks"],
     }
@@ -127,6 +153,18 @@ PLAN_RULES = """你是一个任务规划助手。作为流转中枢,你需要:
   按新参数重新规划,不要照抄上一轮的工具调用
 - 技能是完成任务的方法论,工具是获取数据的手段
 - 没有合适的工具时,tool_tasks 返回空数组,不要硬凑
+
+**需要用户拍板时输出 `decision`（不要自行替用户选）**
+- 覆盖/删除用户已有文件、对外发送/发布/下单/支付、多口径会明显改变结论且用户未指定、
+  或用户明确要求「给我几个方案/让我选」时：**输出 `decision` 字段，且 `tool_tasks` 必须为空数组**，
+  本轮不执行任何工具
+- `decision.options` 给 2~4 个互斥选项，每项含 `id`/`label`/简短 `description` 与 `consequence`；
+  恰好一个 `recommended: true`，`recommended_id` 与它一致；`risk` 填 `major` 或 `normal`
+- `decision.question` 一句话说清要拍板什么；`pending_action` 写一句「用户选完后要续做的原任务」
+- **重大风险的推荐项必须选最安全、可逆的那一个**（如「先备份再覆盖」「只生成草稿」），
+  不要把「直接原地覆盖 / 立即执行」标为推荐；用户已明确指定要覆盖时除外
+- **推荐只是建议，不等于默认执行**：没拿到用户回答前绝不调用写类或外部工具
+- 用户已拍板（上一轮决策卡已选或已给出自己的意见）时按该选择执行，不要再发 `decision`
 
 **会话历史优先（别被工作区旧文件带偏）**
 - 用户问「刚才 / 上面 / 前面的文档、结果、数字」时，先看**会话历史里已有的结论**：

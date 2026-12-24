@@ -223,9 +223,19 @@ async def dispatcher(subscription, data: Any):
             # 逐个 publish + 等 ACK 是纯浪费(实测 1594 次)。
             batcher = DeltaCoalescer(conn_id)
 
+            client_meta = {
+                "decision_id": str((data or {}).get("decision_id") or ""),
+                "option_id": str((data or {}).get("option_id") or ""),
+            }
+            client_meta = {k: v for k, v in client_meta.items() if v}
+
+            handle_kwargs = {"images": images}
+            if client_meta:
+                handle_kwargs["client_meta"] = client_meta
+
             async def run_turn() -> None:
                 try:
-                    await session.agent.handle(user_input, batcher.send, images=images)
+                    await session.agent.handle(user_input, batcher.send, **handle_kwargs)
                 except Exception as exc:
                     # 这一轮在 Session 的 worker 里跑，dispatcher 的 try/except
                     # 已经兜不到了，必须就地报给前端

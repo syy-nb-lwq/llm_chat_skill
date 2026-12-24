@@ -30,6 +30,7 @@ class TurnPipelineMixin:
     async def _plan_turn(self, tc: TurnContext) -> None:
         """阶段 1：意图规划。结果写回 `tc.plan`。"""
         emit = tc.emit
+        self._emit_decision_resolution(tc)   # 上一轮决策已消费 → 通知前端收起卡片
         emit(EV_THINKING, {"stage": "planning"})
         plan_start = time.perf_counter()
         plan = await self.manager.plan(

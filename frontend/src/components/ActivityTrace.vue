@@ -132,6 +132,8 @@ export default {
           return `子智能体 ${this.subagentName(p)} ${this.subagentStatus(p.status)}`
         case 'feedback_ack':
           return p.ok ? '反馈已记录' : '反馈没记录上'
+        case 'decision_resolved':
+          return `已按你的选择继续：${this.clip(p.choice_label || '', 60)}`
         case 'teaching_interactive':
           return '正在生成想确认的问题…'
         case 'error':

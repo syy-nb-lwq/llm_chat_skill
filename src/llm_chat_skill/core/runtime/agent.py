@@ -10,6 +10,7 @@ from llm_chat_skill.agents.learning import LearningAgent
 from llm_chat_skill.agents.orchestrator import OrchestratorAgent
 from llm_chat_skill.agents.skill_trainer import SkillTrainer
 from llm_chat_skill.core.runtime.agent_feedback import EMPTY_ANSWER_TEXT, FeedbackMixin  # noqa: F401  (对外 re-export)
+from llm_chat_skill.core.runtime.agent_decisions import DecisionMixin
 from llm_chat_skill.core.runtime.agent_intents import QuickIntentMixin
 from llm_chat_skill.core.runtime.agent_memory import MemoryPersistenceMixin
 from llm_chat_skill.core.runtime.agent_turn import TurnPipelineMixin
@@ -73,7 +74,7 @@ def _run_sync(coro):
         return pool.submit(_run_in_thread).result()
 
 
-class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelineMixin):
+class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMixin, TurnPipelineMixin):
     """多智能体协作入口"""
 
     def __init__(
@@ -393,6 +394,8 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
 
         self.context.add_user_message(user_input, images=tc.images)
         self.logger.info("Agent", f"INPUT: {user_input[:50]}")
+        # 上一轮若发了决策卡，本轮先解析用户的选择/自定义意见（消费即清空）
+        self._resolve_pending_decision(tc)
 
         # 用户画像与能力清单:每轮取一次,规划与回答生成共用同一份
         # (避免两处读不一致)
@@ -547,6 +550,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         self,
         user_input: str,
         images: Optional[List[Dict[str, Any]]],
+        client_meta: Optional[Dict[str, Any]] = None,
     ) -> TurnContext:
         """建本轮的 TurnContext（`handle` 只做编排，不在这里拼参数）。"""
         return TurnContext(
@@ -554,6 +558,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
             start=time.time(),
             turn_start=time.perf_counter(),
             images=list(images or []),
+            client_meta=dict(client_meta or {}),
         )
 
     async def handle(
@@ -561,6 +566,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         user_input: str,
         on_event: Optional[Callable] = None,
         images: Optional[List[Dict[str, Any]]] = None,
+        client_meta: Optional[Dict[str, Any]] = None,
     ) -> str:
         """跑一轮对话。
 
@@ -571,7 +577,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         `images` 是用户这一轮粘进来的图片（只放路径）。规划和回答两层都会
         把它转成多模态 content —— 规划层要"看得见图"才知道该调什么工具。
         """
-        tc = self._new_turn_context(user_input, images)
+        tc = self._new_turn_context(user_input, images, client_meta)
         # `_begin_turn` 也必须在 try 内 —— 它会设置 exec context token、
         # 创建工作记忆。若它抛异常而 finally 没跑，这些副作用就泄漏到下一轮。
         try:
@@ -581,9 +587,8 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
 
             await self._plan_turn(tc)
 
-            # 意图不明 → 进 L3 澄清层:问一句,而不是硬猜
-            if tc.plan.intent == IntentType.CLARIFY:
-                tc.answer = await self._handle_clarification(tc)
+            # 意图不明 → L3 澄清；需要拍板 → 决策卡（均零工具调用）
+            if await self._handle_early_exits(tc):
                 return tc.answer
 
             # 本轮正常推进 → 澄清计数归零。
