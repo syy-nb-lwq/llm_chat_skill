@@ -107,6 +107,7 @@ class FeedbackMixin:
         try:
             from llm_chat_skill.core.runtime.deliverable_check import check_answer
             from llm_chat_skill.core.policy.workspace_view import session_start_time
+            from llm_chat_skill.infra.paths import MEMORY_DIR
             from llm_chat_skill.tools.script_writer import workspace_dir
 
             results = tool_results or {}
@@ -118,6 +119,7 @@ class FeedbackMixin:
             check = check_answer(
                 ans,
                 workspace_root=workspace_dir(),
+                extra_roots=[MEMORY_DIR / "uploads"],
                 session_artifacts=[a.get("path", "") for a in artifacts],
                 failed_tools=failed,
                 executed_tools=list(results.keys()),

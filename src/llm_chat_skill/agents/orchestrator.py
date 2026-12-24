@@ -1,4 +1,5 @@
 """Orchestrator Agent - 流转中枢:整合数据、生成回答"""
+import re
 from typing import Any, Dict, List, Optional, AsyncIterator
 
 from llm_chat_skill.core.runtime.agent_base import BaseAgent
@@ -6,6 +7,18 @@ from llm_chat_skill.core.runtime.context import Context
 from llm_chat_skill.agents.confirm import clip_head_tail
 from llm_chat_skill.skills.manager import Skill
 from llm_chat_skill.tools.base import ToolResult
+
+
+_SUMMARY_REQUEST_RE = re.compile(
+    r"总结.{0,12}(?:今天|这次|本次|整个|所有|全部|前\s*\d*\s*轮|最近|时间线)"
+    r"|所有话题|整个(?:对话|会话)|今天聊过|聊过的所有|时间线总结"
+    r"|总结一下.{0,8}(?:都?做了?什么|干了?什么)"
+)
+
+
+def _is_global_summary_request(text: str) -> bool:
+    """用户是否要求总结整段对话（需要更大的历史窗口）。"""
+    return bool(_SUMMARY_REQUEST_RE.search(text or ""))
 
 
 class OrchestratorAgent(BaseAgent):
@@ -31,6 +44,21 @@ class OrchestratorAgent(BaseAgent):
 - 需要展示代码给用户看时,用 ```python 代码块是可以的;但不要把代码伪装成工具调用
 - 展示"已写入/已生成"的代码时,必须逐字照抄工具实际写入的内容;工具结果里只有路径、没有文件内容时,
   只如实说明已写入及路径,不要自行编一份代码冒充磁盘上的真实文件
+
+【事实一致性 - 极易犯错】
+- 用户说「刚才 / 上面 / 前面的文档或数字」时,以**本会话历史**里刚得到的结论为准;历史里已经有的数字直接用
+- 如果工具结果与会话历史里的数字/结论矛盾,必须在回答里指出矛盾并核对,不要直接覆盖结论或写进文件
+- 用户要求「总结今天聊过的所有话题 / 总结整个对话」时,必须覆盖本会话**从头到尾的所有话题**
+  (按时间顺序逐项列出),不能只总结最近一两轮;历史里没有的不要编
+
+【实事求是 - 不许补写结果】
+- 环境/依赖检测、子智能体回执、工具执行结果,只能转述**工具真实返回**的内容;
+  工具没说或失败了就如实说,不能自行补出"检测结果/子任务结论"
+- 写「本周项目进展 / 周报」类内容而用户没给事实时,先问要点或明确标注假设,
+  不要把工作区里遗留的旧笔记/模板当成本周项目事实
+- 用户要求 JSON / 只要某格式时,严格输出可解析内容,不要额外包代码围栏或加说明文字
+- 改完文件若发现字段/口径不一致,当轮读回改正,不要把确认再改推给用户
+
 违反以上任何一条,用户看到的就是一堆看不懂的标记,而不是你本来想给的答案。"""
 
     def system_prompt(
@@ -210,22 +238,28 @@ class OrchestratorAgent(BaseAgent):
                 lines.append("")
         # 剔除"本轮 user_input"之后的历史 —— 不能靠砍最后一条:
         # 并发场景下最后一条未必是本轮输入。
+        # 历史窗口：原来固定只看最近 6 条消息（3 轮），长会话里"回到第 11 轮"会失忆，
+        # 模型甚至回"本会话只到 3 轮"（2026-12-24 实测）。常规给 30 条 / 3500 token，
+        # 总结/时间线请求给 60 条 / 5000 token。
+        summary_request = _is_global_summary_request(user_input)
+        budget = 5000 if summary_request else 3500
         history = context.to_llm_messages(
-            max_tokens=1500, exclude_content=user_input
+            max_tokens=budget, exclude_content=user_input
         )
         prior = [
             m for m in history
             if m.get("role") in ("user", "assistant") and m.get("content")
         ]
+        window = prior[-60:] if summary_request else prior[-30:]
         if prior:
             lines.append("【对话历史】")
-            for idx, m in enumerate(prior[-6:]):
+            for idx, m in enumerate(window):
                 role = "用户" if m["role"] == "user" else "助手"
                 content = (m["content"] or "").strip()
                 # 最近一条助手消息保留**头尾**：待确认的方案几乎总是写在结尾，
                 # 只留头部就等于把方案裁掉了（2026-12-04 实机）。
                 is_last_assistant = (
-                    idx == len(prior[-6:]) - 1 and m["role"] == "assistant"
+                    idx == len(window) - 1 and m["role"] == "assistant"
                 )
                 if is_last_assistant:
                     content = clip_head_tail(content, 400)

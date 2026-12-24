@@ -143,6 +143,25 @@ def plan_from_label(
     return None
 
 
+def needs_task_plan(user_input: str) -> bool:
+    """L1 误判成 retry 的明确写/改文件请求 —— 应交给 L2 重新规划。
+
+    实机（2026-12-24 L1-21）：「把这个对比写成 markdown 表格存到工作区」
+    被判 retry，走了 no_retry_history，任务直接没做。
+    """
+    text = (user_input or "").strip()
+    if not text:
+        return False
+    import re as _re
+
+    return bool(_re.search(
+        r"(?:写成|写进|写到|存入|存成|存到|保存|生成|放到|导出|整理成|换成|改成)"
+        r".{0,24}(?:文件|表格|markdown|md|文档|csv|xlsx|txt|工作区|目录|[A-Za-z0-9_\-]+\.\w+)",
+        text,
+        _re.IGNORECASE,
+    ))
+
+
 async def classify_l1(
     classifier,
     user_input: str,

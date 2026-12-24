@@ -67,7 +67,21 @@ _MENTION_HINTS = (
     "工作区里", "目录里", "里有", "包含", "其中",
     # 举例 / 占位的路径（「例如 `D:\...\xxx.png`」）不是交付物
     "例如", "举例", "示例",
+    # 旧路径/现状清单语境（移动后的原路径、工作区现有文件清单）
+    "原路径", "旧路径", "移动前", "修改前", "现有的文件", "看到的", "可能的",
 )
+
+#: 回答在"声称交付/展示成果"时才值得报 stale —— 否则只是提到其它文件
+#: （移动前旧路径、工作区清单、输入素材），报「历史遗留」纯属噪声。
+_DELIVERY_CLAIM_HINTS = (
+    "已生成", "已写入", "已保存", "已创建", "已发布", "已登记", "生成好了",
+    "写好了", "保存好了", "产物", "可下载", "下载地址", "成片", "给你", "请看",
+    "输出文件", "产出",
+)
+
+
+def _has_delivery_claim(ans: str) -> bool:
+    return any(h in (ans or "") for h in _DELIVERY_CLAIM_HINTS)
 
 #: token 附近出现这些词 = 在报告「已删除 / 不存在」，缺文件是预期结果
 _DELETION_HINTS = ("删除", "删掉", "清理", "移除", "已删", "不存在", "没有这个文件")
@@ -165,6 +179,7 @@ def _find_by_name(root: Path, name: str, max_depth: int = 4, max_seen: int = 200
     try:
         base_depth = len(root.parts)
         seen = 0
+        suffix_hit: Optional[Path] = None
         for dirpath, dirnames, filenames in os.walk(root):
             cur = Path(dirpath)
             if len(cur.parts) - base_depth >= max_depth:
@@ -172,9 +187,14 @@ def _find_by_name(root: Path, name: str, max_depth: int = 4, max_seen: int = 200
             for fn in filenames:
                 seen += 1
                 if seen > max_seen:
-                    return None
+                    return suffix_hit
                 if fn == name:
                     return cur / fn
+                # 回答里常把长文件名简写成尾部（如 `长沙出差报销.xlsx` 对应
+                # `孙阳阳（10.20-11.23）长沙出差报销.xlsx`）——按后缀兜底匹配
+                if suffix_hit is None and fn.endswith(name):
+                    suffix_hit = cur / fn
+        return suffix_hit
     except OSError:
         pass
     return None
@@ -255,12 +275,17 @@ def check_answer(
     ans: str,
     *,
     workspace_root: Optional[Path] = None,
+    extra_roots: Optional[Iterable[Path]] = None,
     session_artifacts: Optional[Iterable[str]] = None,
     failed_tools: Optional[Iterable[str]] = None,
     executed_tools: Optional[Iterable[str]] = None,
     session_start: float = 0.0,
 ) -> CheckResult:
-    """检查最终回答，必要时追加勘误句。"""
+    """检查最终回答，必要时追加勘误句。
+
+    ``extra_roots`` 是工作区之外的合法文件区（如 `memory/uploads/`）：
+    回答里提到上传的文档/图片时，在那里能找到就不是“并未生成”。
+    """
     text = ans or ""
     artifacts = list(session_artifacts or ())
     failed = list(failed_tools or ())
@@ -270,11 +295,25 @@ def check_answer(
 
     if workspace_root is not None:
         root = Path(workspace_root)
+        extras = [Path(r) for r in (extra_roots or ())]
+        claims_delivery = _has_delivery_claim(text)
         for token in _candidate_tokens(text):
             found = _resolve(root, token)
+            via_extra = False
+            if found is None:
+                for extra in extras:
+                    found = _resolve(extra, token)
+                    if found is not None:
+                        via_extra = True
+                        break
             if found is None:
                 result.missing.append(token)
-            elif not _is_session_artifact(found, artifacts, session_start):
+            elif via_extra:
+                # 上传区里的附件不是本轮交付物，也不该被说成历史遗留
+                continue
+            elif claims_delivery and not _is_session_artifact(
+                found, artifacts, session_start
+            ):
                 result.stale.append(token)
 
     if failed and not any(hint in text for hint in FAILURE_HINTS):

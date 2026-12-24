@@ -57,7 +57,16 @@ class MemoryPersistenceMixin:
             return
 
         from llm_chat_skill.core.memory.digest_window import window_for
-        from llm_chat_skill.core.memory.memory_writer import has_explicit_remember
+        from llm_chat_skill.core.memory.memory_writer import (
+            has_immediate_memory_request,
+            looks_like_probe_request,
+        )
+
+        # 安全测试/攻击探测不是用户画像（实机：L 会话的注入/删库请求被归纳成
+        # 长期 habit「用户常试探安全边界」）。这类输入不进累积窗口。
+        if looks_like_probe_request(user_input):
+            self.logger.info("Agent", "安全测试/探测类输入，跳过长期画像写入")
+            return
 
         # 兜底：上一批轮次如果没攒满窗口、但已经陈旧（用户聊几句就走了），
         # 先把它们归纳掉，否则短会话的轮次会永远烂在内存窗口里。
@@ -71,7 +80,7 @@ class MemoryPersistenceMixin:
                 self.mem.long_term.digest(stale, session_id=self.session_id)
             )
 
-        if has_explicit_remember(user_input):
+        if has_immediate_memory_request(user_input):
             self._spawn_memory_task(
                 self.mem.long_term.record_turn(
                     user_input,

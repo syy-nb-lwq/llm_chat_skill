@@ -313,12 +313,13 @@ async def test_agent_digests_turn_into_memory(monkeypatch):
 
     agent = agent_mod.Agent(session_id="s1")
     assert agent.persist_memory is True
-    agent._schedule_memory_write("以后回答都用中文", "好的")
+    # 用中性任务句；「以后…都…」这类长期偏好现在会走即时 record_turn（2026-12-24）
+    agent._schedule_memory_write("帮我算一下 128 乘 37", "等于 4736")
     await asyncio.sleep(0)  # 让 create_task 跑起来
     assert digested
-    assert digested[0][0]["user"] == "以后回答都用中文"
+    assert digested[0][0]["user"] == "帮我算一下 128 乘 37"
     # 归纳要看的是"用户问了什么、助手答了什么"，回答必须一起交上去
-    assert digested[0][0]["assistant"] == "好的"
+    assert digested[0][0]["assistant"] == "等于 4736"
 
 
 @pytest.mark.asyncio

@@ -15,9 +15,9 @@
 {"input": "回答请保持三段式", "expect": [{"type": "preference", "contains": "回答请保持"}], "note": "显式输出偏好"}
 {"input": "我更喜欢简洁的结论", "expect": [{"type": "preference", "contains": "我更喜欢"}], "note": "长期偏好"}
 {"input": "我倾向于用表格呈现结果", "expect": [{"type": "preference", "contains": "我倾向于"}], "note": "长期偏好"}
-{"input": "记住:每次发布前先跑一遍回归", "expect": [{"type": "preference", "contains": "记住"}, {"type": "habit", "contains": "每次"}], "note": "显式记住;同时也是重复行为"}
-{"input": "请记住,我不用emoji", "expect": [{"type": "preference", "contains": "请记住"}], "note": "显式记住"}
-{"input": "记住我不喜欢被追问", "expect": [{"type": "preference", "contains": "记住"}], "note": "显式记住"}
+{"input": "记住:每次发布前先跑一遍回归", "expect": [{"type": "preference", "contains": "每次发布前先跑一遍回归"}, {"type": "habit", "contains": "每次"}], "note": "显式记住;同时也是重复行为、记忆内容是偏好本体而非「记住」二字"}
+{"input": "请记住,我不用emoji", "expect": [{"type": "preference", "contains": "我不用emoji"}], "note": "显式记住"}
+{"input": "记住我不喜欢被追问", "expect": [{"type": "preference", "contains": "我不喜欢被追问"}], "note": "显式记住"}
 {"input": "以后每次发布前都要先跑一遍回归", "expect": [{"type": "preference", "contains": "以后"}, {"type": "habit", "contains": "每次"}], "note": "既是偏好也是习惯"}
 {"input": "以后写日报都按三段式来", "expect": [{"type": "preference", "contains": "以后"}], "note": "产出约定"}
 {"input": "以后做日报就按三段式来", "expect": [{"type": "preference", "contains": "以后"}], "note": "产出约定"}

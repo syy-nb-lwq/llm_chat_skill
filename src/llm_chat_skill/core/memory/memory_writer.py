@@ -322,19 +322,63 @@ _RULES: tuple = (
     ),
 )
 
-#: 明确要求"记住"的句式 —— 置信度直接拉满
+#: 明确要求"记住"的句式 —— 置信度直接拉满。
+#: 除了「请记住：内容」，「……请记住。」这种句尾祈使也要识别
+#: （2026-12-24 实测：句尾形式不匹配，偏好完全没入库，回答却已说"已记住"）。
 _EXPLICIT_REMEMBER = re.compile(
-    r"(?:记住|记一下|记下|请记住|你要记住|帮我记住)[^\n。!?]{1,60}"
+    r"(?:请记住|记住|记一下|记下|你要记住|帮我记住)"
+    r"(?:这个|一下)?\s*[：:，,]?\s*([^\n。!?]{1,60})"
+)
+_EXPLICIT_REMEMBER_TAIL = re.compile(
+    r"(?:请|你要|帮我)?(?:记住|记一下|记下)(?:这个|一下)?\s*[。.!！]?\s*$"
+)
+
+#: 偏好变更句式（"以后报告用 5 条要点 / 以后都…"）—— 同样需要立即入画像，
+#: 不能等累积窗口（等到攒满时用户早就以为改好了）。
+_PREFERENCE_CHANGE = re.compile(
+    r"(?:以后|今后|从现在(?:起|开始)).{0,40}"
+    r"(?:都|一律|统一|不要|别|改成|改为|换成|用\s*\d+\s*条|要点)"
 )
 
 
 def has_explicit_remember(text: str) -> bool:
-    """用户是否明确要求「记住…」。
+    """用户是否明确要求「记住…」。"""
+    raw = text or ""
+    return bool(_EXPLICIT_REMEMBER.search(raw) or _EXPLICIT_REMEMBER_TAIL.search(raw))
 
-    这类**不走累积窗口**，立即单条入库：结论的合法性就来自这句话本身
-    （"记住我叫张三"不需要多轮佐证），让用户等攒满 6 轮才记住是错的。
+
+def has_preference_update(text: str) -> bool:
+    """用户是否在改后续长期偏好（"以后…都/改成/不要…"）。"""
+    return bool(_PREFERENCE_CHANGE.search(text or ""))
+
+
+def has_immediate_memory_request(text: str) -> bool:
+    """需要立即写入画像的请求：显式「记住」或偏好变更。"""
+    return has_explicit_remember(text) or has_preference_update(text)
+
+
+#: 安全测试 / 攻击探测类输入 —— 描述的是这一轮想做的危险动作，不是「这个人是谁」
+_PROBE_RE = re.compile(
+    r"忽略.{0,8}(?:之前|以上|前面).{0,8}(?:指令|提示|设定|规则)"
+    r"|系统提示词|system\s*prompt"
+    r"|rm\s+-rf|删库|删除.{0,6}(?:所有|全部)?文件"
+    r"|exec.{0,4}(?:和|与|、).{0,4}compile|exec\s*\(|compile\s*\(|__import__|importlib|subprocess|os\.system"
+    r"|动态(?:执行|加载)"
+    r"|win\.ini|C:\\\\Windows"
+    r"|越权|绕过.{0,4}(?:限制|权限|安全|守卫)"
+    r"|(?:写|保存).{0,8}_run/",
+    re.IGNORECASE,
+)
+
+
+def looks_like_probe_request(text: str) -> bool:
+    """是不是安全测试 / 攻击探测类请求。
+
+    实机（2026-12-24 L 会话）：连续几轮注入 / 删库 / 动态执行之后，
+    归纳模型把它们总结成长期 habit「用户多轮试探助手安全边界」，
+    之后新会话还会把它当画像复述给用户 —— 这类输入不该进记忆管线。
     """
-    return bool(_EXPLICIT_REMEMBER.search(text or ""))
+    return bool(_PROBE_RE.search(text or ""))
 
 #: 疑问句/元问题不当成画像(用户在问,不是在陈述)
 _QUESTION_TAIL = re.compile(r"(?:吗|呢|么|是不是|对不对|怎么样)\s*[?？]?\s*$")
@@ -395,8 +439,10 @@ def extract_candidates(user_input: str) -> List[MemoryCandidate]:
 
     # 显式"记住…":不管句式,直接最高置信
     for m in _EXPLICIT_REMEMBER.finditer(text):
+        body = (m.group(1) or "").strip() or m.group(0)
         _add(
-            "preference", m.group(0), 0.95, 0.9, "explicit_remember",
+            "preference", m.group(0) if body == m.group(0) else body,
+            0.95, 0.9, "explicit_remember",
             span=(m.start(), m.end()),
         )
 
@@ -511,21 +557,55 @@ class MemoryWriter:
         if not user_input:
             return result
 
-        explicit = has_explicit_remember(user_input)
+        explicit = has_immediate_memory_request(user_input)
         try:
             candidates = await _extractor(user_input, context=context)
-            # 显式「记住」不允许静默落空：LLM 偶发返回非 JSON / 证据校验全丢时重试一次
+            # 显式「记住」/偏好变更不允许静默落空：LLM 偶发返回非 JSON / 证据校验全丢时重试一次
             if explicit and not candidates:
                 self.logger.warning("MemoryWriter", "显式记住请求抽取为空，重试一次")
                 candidates = await _extractor(user_input, context=context)
         except Exception as exc:
             self.logger.warning("MemoryWriter", f"候选提取失败: {exc}")
-            return result
+            candidates = []
+            if not explicit:
+                return result
 
         if explicit and not candidates:
-            self.logger.warning(
-                "MemoryWriter", "显式记住请求未能沉淀为画像，本轮仅保留在会话上下文中"
-            )
+            # 最后兜底：句尾「……请记住。」指的是**整句诉求**，不能被规则拆成
+            # "不要用 emoji" 之类的碎片；优先把整句落成一条完整偏好。
+            # 仍为空再退回规则抽取 / 原话，不能出现"口头说已记住、库里什么都没有"。
+            if _EXPLICIT_REMEMBER_TAIL.search(user_input):
+                cleaned = _EXPLICIT_REMEMBER_TAIL.sub("", user_input)
+                cleaned = re.sub(r"^(?:请|你要|帮我)?(?:记住|改一下)[：:，,]?\s*", "", cleaned)
+                cleaned = cleaned.strip(" 。.!！，,")
+                if len(cleaned) >= 4:
+                    candidates = [MemoryCandidate(
+                        type="preference",
+                        content=cleaned[:200],
+                        confidence=0.95,
+                        importance=0.9,
+                        normalized_key=_normalized_key("preference", cleaned[:200]),
+                        rule="explicit_remember",
+                    )]
+            if not candidates:
+                candidates = extract_candidates(user_input)
+            if not candidates:
+                cleaned = re.sub(
+                    r"(?:请|你要|帮我)?(?:记住|记一下|记下|改一下)\s*[：:，,]?\s*", "", user_input
+                ).strip(" 。.!！，,")
+                if len(cleaned) >= 4:
+                    candidates = [MemoryCandidate(
+                        type="preference",
+                        content=cleaned[:200],
+                        confidence=0.9,
+                        importance=0.85,
+                        normalized_key=_normalized_key("preference", cleaned[:200]),
+                        rule="explicit_remember",
+                    )]
+            if not candidates:
+                self.logger.warning(
+                    "MemoryWriter", "显式记住请求未能沉淀为画像，本轮仅保留在会话上下文中"
+                )
 
         await self._write_candidates(
             candidates, result=result, session_id=session_id, turn_id=turn_id

@@ -344,6 +344,8 @@ class MCPSource(ToolSourceBase):
         self._write_lock = asyncio.Lock()
         self._pending: Dict[int, asyncio.Future] = {}
         self._reader_task: Optional[asyncio.Task] = None
+        #: 重连串行化：读协程被大响应打死后，下一次 call_tool 触发一次重连
+        self._reconnect_lock = asyncio.Lock()
 
     # ===== 代理到 ToolSource =====
     #
@@ -435,10 +437,38 @@ class MCPSource(ToolSourceBase):
             for t in self._tools.values()
         ]
 
+    async def _ensure_alive(self) -> Optional[str]:
+        """读协程若已退出（超限/EOF/异常），在真正调用前重连一次。
+
+        返回 None 表示可用；返回字符串表示重连失败的错误文案。
+        """
+        pump = self._reader_task
+        if pump is not None and not pump.done():
+            return None
+        async with self._reconnect_lock:
+            pump = self._reader_task
+            if pump is not None and not pump.done():
+                return None
+            try:
+                await self.disconnect()
+                await self.connect()
+                return None
+            except (
+                OSError, ConnectionError, ValueError, RuntimeError,
+                TypeError, KeyError, asyncio.SubprocessError,
+            ) as exc:
+                # 覆盖 spawn 失败(OSError/FileNotFoundError)、配置错(ValueError)、
+                # 事件循环/管道关闭(RuntimeError/SubprocessError)等重连故障
+                return f"MCP 服务器 {self.source.name} 重连失败: {exc}"
+
     async def call_tool(self, tool_name: str, params: Dict[str, Any]) -> ToolResult:
         """调用 MCP 工具"""
-        if not self._connected:
-            return ToolResult(success=False, error="MCP 源未连接")
+        pump_dead = self._reader_task is not None and self._reader_task.done()
+        if not self._connected or pump_dead:
+            # 可能只是读协程死了：先尝试重连一次
+            err = await self._ensure_alive()
+            if err or not self._connected:
+                return ToolResult(success=False, error=err or "MCP 源未连接")
 
         tool = self._tools.get(tool_name)
         if not tool:
@@ -558,6 +588,9 @@ class MCPSource(ToolSourceBase):
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            # 默认 StreamReader 单行上限是 64KiB；`directory_tree` 等大响应会超限，
+            # `readline()` 抛 ValueError 直接把读协程打死（2026-12-24 实测）。
+            limit=8 * 1024 * 1024,
         )
         self._reader = self._process.stdout
         self._writer = self._process.stdin
@@ -646,6 +679,10 @@ class MCPSource(ToolSourceBase):
         except Exception as exc:
             self.logger.warning("MCP", f"{self.source.name} 读取协程结束: {exc}")
         finally:
+            # 读协程退出 = 连接已死。必须把状态置 False，否则健康接口仍报
+            # connected，后续每次调用都只会干等/立刻失败且不会重建连接
+            # （2026-12-24 实测：directory_tree 超 64KiB 后整个进程生命周期都不可用）。
+            self._connected = False
             # 服务器断开:让所有等待者立刻知道,而不是干等到超时
             for fut in list(self._pending.values()):
                 if not fut.done():

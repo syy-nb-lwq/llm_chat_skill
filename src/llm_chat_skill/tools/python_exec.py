@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -488,6 +489,9 @@ def _build_env() -> Dict[str, str]:
         env["WORKSPACE_DIR"] = str(_workspace_dir())
     except OSError:
         pass
+    # 只读的代码仓库根（与 WORKSPACE_DIR 分开）：需要读项目源码时直接用这个路径，
+    # 不要沿 WORKSPACE_DIR 向上盲猜父目录（2026-12-24 实测会找到 memory 而非仓库根）。
+    env["REPO_DIR"] = str(REPO_ROOT)
     return env
 
 
@@ -553,6 +557,16 @@ class PythonExecTool(Tool):
                     description=(
                         "直接运行已保存的脚本(用 write_script 存的)。"
                         "只能指向 agent 工作区里的文件。"
+                    ),
+                    required=False,
+                    default=None,
+                ),
+                ToolParam(
+                    name="script_args",
+                    type="array",
+                    description=(
+                        "运行 script_path 时传给脚本的命令行参数（字符串数组，如 "
+                        '["--month", "2026-11", "--tax-rate", "6"]）。'
                     ),
                     required=False,
                     default=None,
@@ -626,6 +640,21 @@ class PythonExecTool(Tool):
                 error=f"代码过长({len(code)} 字符,上限 {MAX_CODE_CHARS})",
             )
 
+        script_args = kwargs.get("script_args") or []
+        if isinstance(script_args, str):
+            import shlex
+            try:
+                script_args = shlex.split(script_args)
+            except ValueError:
+                return ToolResult(success=False, error="script_args 解析失败: 引号不配对")
+        if not isinstance(script_args, list) or not all(
+            isinstance(a, (str, int, float)) for a in script_args
+        ):
+            return ToolResult(success=False, error="script_args 必须是字符串数组")
+        script_args = [str(a) for a in script_args]
+        if script_args and not script_path:
+            return ToolResult(success=False, error="script_args 只能配合 script_path 使用")
+
         timeout_s = kwargs.get("timeout_s") or self.timeout_s
         try:
             timeout_s = max(1, min(int(timeout_s), MAX_TIMEOUT_S))
@@ -691,6 +720,7 @@ class PythonExecTool(Tool):
         #   - 与产物根目录分离，workspace 根目录仍然只放交付物
         workdir = _run_dir()
         before = _snapshot(workdir)
+        run_cwd = workdir
         try:
             files = kwargs.get("files") or []
             if not isinstance(files, list):
@@ -714,9 +744,13 @@ class PythonExecTool(Tool):
                 (workdir / name).write_text(content, encoding="utf-8")
 
             if resolved is not None:
-                # 运行已保存的脚本:复制进临时目录再跑,
-                # 脚本对自身的修改不会污染 workspace 里的原件
-                script = workdir / resolved.name
+                # 直接执行工作区里的原脚本，cwd 设为脚本所在目录：
+                # 1) `__file__` 与同目录数据（sales.csv 等）能对得上；
+                # 2) 不再复制到 _run/main，避免"改动写了但跑的是旧副本"
+                #    （2026-12-24 实测）。
+                script = resolved
+                run_cwd = resolved.parent
+                before = _snapshot(run_cwd)
                 try:
                     script_text = resolved.read_text(encoding="utf-8")
                 except Exception as exc:
@@ -733,12 +767,15 @@ class PythonExecTool(Tool):
                         error="脚本被安全检查拦截:\n" + format_findings(script_findings),
                         meta={"blocked": True, "codes": [f.code for f in script_findings]},
                     )
-                script.write_text(script_text, encoding="utf-8")
             else:
                 script = workdir / _script_name()
                 script.write_text(code, encoding="utf-8")
 
             # --- 执行 ---
+            env = _build_env()
+            # 脚本不允许 `import sys`，所以同一份参数也以 JSON 数组放进环境变量，
+            # 供脚本用 `json.loads(os.environ["SCRIPT_ARGS"])` 读取（不碰黑名单）。
+            env["SCRIPT_ARGS"] = json.dumps(script_args, ensure_ascii=False)
             started = time.perf_counter()
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -747,8 +784,9 @@ class PythonExecTool(Tool):
                     "-I",              # 隔离模式:忽略 PYTHONPATH / 用户 site
                     "-B",              # 不写 .pyc(省磁盘,也不污染)
                     str(script),
-                    cwd=str(workdir),
-                    env=_build_env(),
+                    *script_args,
+                    cwd=str(run_cwd),
+                    env=env,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -778,7 +816,11 @@ class PythonExecTool(Tool):
             stdout = self._decode(stdout_b)
             stderr = self._decode(stderr_b)
 
-            artifacts, skipped = self._collect_artifacts(workdir, before)
+            artifacts, skipped = (
+                self._collect_script_artifacts(run_cwd, before)
+                if resolved is not None
+                else self._collect_artifacts(workdir, before)
+            )
 
             data = {
                 "success": not timed_out and proc.returncode == 0,
@@ -802,8 +844,12 @@ class PythonExecTool(Tool):
                 success=data["success"],
                 data=data,
                 error=(
-                    f"执行超时({timeout_s}s)" if timed_out
-                    else (stderr.strip()[:2000] if proc.returncode != 0 else "")
+                    f"执行超时({timeout_s}s，退出码 {proc.returncode})" if timed_out
+                    else (
+                        f"脚本退出码 {proc.returncode}"
+                        + (f"；stderr: {stderr.strip()[:2000]}" if stderr.strip() else "")
+                        if proc.returncode != 0 else ""
+                    )
                 ),
                 meta={
                     "duration_ms": duration_ms,
@@ -844,6 +890,43 @@ class PythonExecTool(Tool):
         if name in cls._INFRA_FILES:
             return True
         return name.startswith("run_") and name.endswith(".py")
+
+    def _collect_script_artifacts(self, base_dir: Path,
+                                  before: Optional[Dict[str, int]] = None) -> tuple:
+        """已保存脚本在其原目录运行：只列出本次新增/修改的文件（不复制）。
+
+        文件本来就在工作区里，不需要再复制到根目录；这里只是把"本轮动了哪些"
+        回报给回答层。跳过 `_run` 等基础设施目录，避免把运行快照当产物。
+        """
+        out: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, str]] = []
+        ws = _workspace_dir().resolve()
+        skip_dirs = {"_run", "_state", ".git", "node_modules", "__pycache__", ".venv", "venv"}
+        for dirpath, dirnames, filenames in os.walk(base_dir):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for fname in filenames:
+                path = Path(dirpath) / fname
+                if self._is_infra_file(fname):
+                    continue
+                try:
+                    if not path.is_file():
+                        continue
+                    st = path.stat()
+                    if before is not None and before.get(str(path)) == st.st_mtime_ns:
+                        continue
+                    rel = path.resolve().relative_to(ws)
+                except (OSError, ValueError):
+                    skipped.append({"name": fname, "reason": "路径不在工作区内"})
+                    continue
+                out.append({
+                    "name": fname,
+                    "path": str(rel).replace("\\", "/"),
+                    "abs_path": str(path),
+                    "size": st.st_size,
+                })
+                if len(out) >= MAX_ARTIFACT_FILES:
+                    return out, skipped
+        return out, skipped
 
     def _collect_artifacts(self, workdir: Path,
                            before: Optional[Dict[str, int]] = None) -> tuple:
@@ -1077,6 +1160,20 @@ def _resolve_workspace_script(script_path: str) -> Optional[Path]:
         parts = raw.parts
         if parts and parts[0].lower() == "workspace" and len(parts) > 1:
             candidates.append(ws / Path(*parts[1:]))
+        # `write_script` 把脚本落在 `<session_scope>/<agent>/` 子目录里（按会话/agent 隔离），
+        # 而 `script_path` 只给裸文件名 —— 这里补上同一个作用域目录的候选
+        # （2026-12-24 实测：write_script 后 python_exec(script_path=name) 报"脚本不存在"）
+        if len(parts) == 1:
+            from llm_chat_skill.core.runtime.exec_context import (
+                agent_dir_name,
+                current_agent_id,
+                current_scope_key,
+            )
+
+            candidates.append(
+                ws / current_scope_key() / agent_dir_name(current_agent_id()) / raw
+            )
+    found: List[Path] = []
     for cand in candidates:
         try:
             resolved = cand.resolve()
@@ -1088,5 +1185,14 @@ def _resolve_workspace_script(script_path: str) -> Optional[Path]:
         except ValueError:
             continue
         if resolved.is_file():
-            return resolved
-    return None
+            found.append(resolved)
+    if not found:
+        return None
+    # 同名脚本可能在多个位置（write_file 写根目录、write_script 写会话作用域目录，
+    # 或历史遗留副本）。**选最近修改的那份**，否则改完新脚本仍会跑到旧版
+    # （2026-12-24 实测：write_script 写入的 313B 新脚本没被执行，跑到了根目录 509B 旧版）。
+    try:
+        found.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    except OSError:
+        pass
+    return found[0]

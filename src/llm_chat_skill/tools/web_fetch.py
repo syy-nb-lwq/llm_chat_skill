@@ -186,10 +186,27 @@ class WebFetchTool(Tool):
         client = await self._get_client()
         try:
             resp = await client.get(url)
-        except (httpx.TimeoutException, httpx.ConnectError) as exc:
-            return ToolResult(success=False, error=f"抓取失败: {exc}")
+        except httpx.TimeoutException:
+            return ToolResult(
+                success=False,
+                error="抓取失败：请求超时（站点无响应或网络不可达）",
+            )
+        except httpx.ConnectError as exc:
+            return ToolResult(
+                success=False,
+                error=(
+                    "抓取失败：无法连接该域名（域名不存在 / 解析失败 / 网络不可达）。"
+                    f"技术细节: {type(exc).__name__}: {exc}"
+                ),
+            )
         if resp.status_code != 200:
-            return ToolResult(success=False, error=f"抓取失败: HTTP {resp.status_code}")
+            hint = ""
+            if resp.status_code in (502, 503, 504):
+                hint = "（可能域名不存在 / 无法解析，或站点暂时不可达）"
+            return ToolResult(
+                success=False,
+                error=f"抓取失败: HTTP {resp.status_code}{hint}",
+            )
 
         content_type = (resp.headers.get("content-type") or "").lower()
         if "json" in content_type:

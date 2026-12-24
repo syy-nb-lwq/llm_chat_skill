@@ -10,11 +10,46 @@
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any, Dict, List
 
 from llm_chat_skill.infra.logger import get_logger
 from llm_chat_skill.tools.base import Tool, ToolParam, ToolResult, ToolSchema
+
+
+#: 关键词里的虚词/动作词 —— 去掉后剩下的才是"要忘掉的对象"
+_KW_STOPWORDS = (
+    "不要用", "不用", "不喜欢", "以后", "回答", "中", "出现", "那条",
+    "偏好", "记住", "忘掉", "删除", "的", "我", "请", "所有", "全部",
+)
+
+
+def _keyword_tokens(kw: str) -> List[str]:
+    """把口语化的关键词拆成可匹配的 token。
+
+    实机（2026-12-24 M3）：用户说「忘掉『不要用 emoji』那条偏好」，
+    模型传进来 `keyword="不要用 emoji"`，而记忆里存的是
+    「用户不希望回答中出现 emoji」—— 整串子串匹配失败。
+    这里拆出 ASCII 词（emoji / f-string）与去掉虚词后的中文片段再匹配。
+    """
+    ascii_tokens = re.findall(r"[a-z0-9][a-z0-9_\-]{1,}", kw)
+    stripped = kw
+    for word in _KW_STOPWORDS:
+        stripped = stripped.replace(word, " ")
+    zh_parts = [part for part in stripped.split() if len(part) >= 2]
+    out: List[str] = []
+    for token in ascii_tokens + zh_parts:
+        if token not in out:
+            out.append(token)
+    return out
+
+
+def _matches(content: str, kw: str, tokens: List[str]) -> bool:
+    low = (content or "").lower()
+    if kw and kw in low:
+        return True
+    return any(token in low for token in tokens)
 
 
 class ForgetMemoryTool(Tool):
@@ -98,9 +133,10 @@ class ForgetMemoryTool(Tool):
                     error="" if ok else f"没有找到 id 为 {mid} 的长期记忆",
                 )
         if not matches and kw:
+            tokens = _keyword_tokens(kw)
             matches = [
                 e for e in entries
-                if kw in (getattr(e, "content", "") or "").lower()
+                if _matches(getattr(e, "content", "") or "", kw, tokens)
             ]
 
         if not matches:

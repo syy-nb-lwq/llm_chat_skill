@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Optional, Tuple
 
@@ -328,41 +329,61 @@ class SkillTrainer(BaseAgent):
 
     async def extract_skill(self, user_input: str) -> Optional[Skill]:
         """从单轮输入抽取一个 Skill(不写盘,供 start_or_continue 内部使用)。"""
+        tool_names = list(self.skill_store.list_tool_names() or [])
+        available = "、".join(tool_names[:80]) if tool_names else "（当前没有可用工具）"
         prompt = f"""从教导内容中抽取技能规格:
 教导内容: {user_input}
+
+可用的真实工具名（**只能从这里选**，不要编造 get_weather 之类不存在的名字）：
+{available}
 
 输出 JSON:
 {{"name": "简短英文名", "method": "方法论", "capability": "能力描述", "patterns": ["关键词"], "tags": ["标签"], "required_tools": ["这套技能要用到的工具名"], "steps": [{{"id": "step1", "name": "步骤名", "description": "描述", "tool": "工具名或留空"}}]}}
 
-required_tools 填执行这套技能**实际需要调用的工具**（如 read_document、python_exec、publish_artifact）。
-纯判断/回答类、不需要任何工具的技能填空数组 []。不要把无关工具列进去 ——
-子智能体会按这份清单裁剪工具表，列多了会重新撑大上下文并造成工具漂移。"""
+required_tools 填执行这套技能**实际需要调用的工具**，且必须是上面列出的真实工具名
+（例如用户说"查天气"→ 用 `weather_query`）；纯判断/回答类不需要工具时填空数组 []。
+不要把无关工具列进去 —— 子智能体会按这份清单裁剪工具表，列多了会重新撑大上下文并造成工具漂移。"""
         try:
             obj = await self.think_json(prompt, EXTRACT_SCHEMA)
         except Exception as e:
             self.logger.error("SkillTrainer", f"抽取失败: {e}")
             return None
 
+        known = set(tool_names)
         steps = []
         for i, s in enumerate(obj.get("steps") or []):
             sid = s.get("id") or f"step{i+1}"
+            tool = s.get("tool")
+            # 模型偶尔会自造工具名（get_weather 之类）→ 置空，避免校验失败卡在教学追问
+            if tool and known and tool not in known:
+                tool = None
             steps.append(SkillStep(
                 id=sid,
                 name=s.get("name", sid),
                 description=s.get("description", ""),
-                tool=s.get("tool"),
+                tool=tool,
                 params=s.get("params_hint", {}) or s.get("params", {}) or {},
                 depends_on=s.get("depends_on", []) or [],
             ))
+        name = obj.get("name", "").strip()
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_]{1,63}$", name or ""):
+            # 模型有时给中文名/带空格的名字 → 归一成合法 ASCII 名，避免校验卡住教学
+            ascii_name = re.sub(r"[^A-Za-z0-9_]", "_", name or "").strip("_")
+            if not ascii_name or not ascii_name[0].isalpha():
+                ascii_name = "taught_" + (ascii_name or "skill")
+            name = ascii_name[:64]
         return Skill(
-            name=obj.get("name", "").strip(),
+            name=name,
             version="1.0.0",
             capability=obj.get("capability", ""),
             method=obj.get("method", ""),
             patterns=obj.get("patterns", []) or [],
             tags=obj.get("tags", []) or [],
             steps=steps,
-            required_tools=[t for t in (obj.get("required_tools") or []) if t],
+            required_tools=[
+                t for t in (obj.get("required_tools") or [])
+                if t and (not known or t in known)
+            ],
             examples=[user_input[:200]],
             source="taught",
             author="user",

@@ -91,6 +91,12 @@ def _norm(text: str) -> str:
     return "".join((text or "").split()).lower()
 
 
+#: 删除/修改记忆的动作词 —— 这类句子要执行 forget_memory，不能被自述短路吃掉
+_MEMORY_MUTATION_MARKERS = (
+    "删掉", "删除", "忘掉", "忘记", "清除", "去掉", "取消", "改一下", "改成",
+)
+
+
 def is_profile_selfquery(text: str) -> bool:
     """这句话是不是在问"你记住了我什么"。
 
@@ -101,6 +107,13 @@ def is_profile_selfquery(text: str) -> bool:
     if not raw.strip():
         return False
     s = _norm(raw)
+
+    # 「把关于 X 的记忆删掉，然后告诉我你还记得我什么」——先执行删除，
+    # 不能被自述短路成纯闲聊（2026-12-24 实测：0 工具、谎称已删）。
+    if any(m in s for m in _MEMORY_MUTATION_MARKERS) and any(
+        k in s for k in ("记忆", "偏好", "记录", "画像")
+    ):
+        return False
 
     if any(p in s for p in EXPLICIT_PHRASES):
         return True

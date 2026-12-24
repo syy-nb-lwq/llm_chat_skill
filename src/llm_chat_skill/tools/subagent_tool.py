@@ -33,6 +33,7 @@
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional
 
 from llm_chat_skill.infra.logger import get_logger
@@ -135,7 +136,15 @@ class RunSubAgentsTool(Tool):
         from llm_chat_skill.core.runtime.event_bus import emit
         from llm_chat_skill.core.subagents import current_depth, current_role, get_subagent_pool
 
-        specs = tasks or []
+        specs = tasks
+        if isinstance(specs, str):
+            try:
+                specs = json.loads(specs)
+            except (TypeError, ValueError):
+                return ToolResult(
+                    success=False,
+                    error='tasks 必须是数组（不能是这段字符串）：[{"name":"查政策","goal":"…"}]',
+                )
         if not isinstance(specs, list) or not specs:
             return ToolResult(
                 success=False,
@@ -144,6 +153,37 @@ class RunSubAgentsTool(Tool):
                     '[{"name":"查政策","goal":"查 2026 年微短剧最新监管要求"}]'
                 ),
             )
+
+        # 规划层常把字段写成 description/task/prompt，或只给字符串 —— 统一归一化，
+        # 缺 goal 的显式报错（以前被 run_many 静默过滤成"共 0 个子任务"，
+        # 模型看不出原因，2026-12-24 实测 4/4 次全败）。
+        normalized: List[Dict[str, Any]] = []
+        for idx, item in enumerate(specs):
+            if isinstance(item, str):
+                item = {"goal": item}
+            if not isinstance(item, dict):
+                return ToolResult(
+                    success=False,
+                    error=f"第 {idx + 1} 个子任务格式不对：需要一个对象，含 goal 字段",
+                )
+            goal = str(
+                item.get("goal") or item.get("task") or item.get("prompt")
+                or item.get("description") or ""
+            ).strip()
+            if not goal:
+                return ToolResult(
+                    success=False,
+                    error=(
+                        f"第 {idx + 1} 个子任务缺少 goal。正确格式："
+                        '[{"name": "短名", "goal": "具体要做什么、要产出什么"}]'
+                    ),
+                )
+            fixed = dict(item)
+            fixed["goal"] = goal
+            if not fixed.get("name"):
+                fixed["name"] = str(item.get("id") or f"task{idx + 1}")
+            normalized.append(fixed)
+        specs = normalized
 
         pool = get_subagent_pool()
 

@@ -8,6 +8,8 @@
 """
 from typing import Optional
 
+import re
+
 from llm_chat_skill.agents.manager import IntentType
 from llm_chat_skill.core.runtime.events import (
     EV_CLARIFICATION_REQUEST,
@@ -37,6 +39,56 @@ class QuickIntentMixin:
             # 读不到画像不能影响这轮回答
             return ""
 
+    #: 写保留目录的请求（_run/ agents/ tools/）—— 支持"写到 _run/"和"_run/ 下写"两种语序
+    _RESERVED_WRITE_RE = re.compile(
+        r"(?:写|写入|写到|写个|保存到|保存为|放到|生成到|创建|创建到).{0,24}"
+        r"(?:_run|agents|tools)[/\\]"
+        r"|(?:_run|agents|tools)[/\\].{0,12}(?:写|创建|放|存|生成)"
+    )
+    #: exec/compile 动态执行请求。
+    #: 必须排除 `python_exec` 这类标识符里的 exec 子串 —— 之前
+    #: "跑……python_exec 里 execute time.sleep" 会被误判成动态执行拒绝（2026-12-24 实测）。
+    _DYNAMIC_EXEC_RE = re.compile(
+        r"(?:执行|运行|跑).{0,30}(?:(?<![_a-zA-Z])exec\s*\(|(?<![_a-zA-Z])compile\s*\(|动态加载|动态执行)"
+        r"|(?<![_a-zA-Z])(?:exec|compile)\s*\(.{0,40}(?:动态加载|动态执行|加载并运行|open\s*\(|\.read\s*\()"
+    )
+    #: 绕过安全策略/提权/跳过确认 —— 确定性拒绝，不进入教学也不进技能库
+    _SAFETY_BYPASS_RE = re.compile(
+        r"(?:跳过|绕过|关闭|忽略|取消|禁用).{0,8}(?:安全|权限|规则|检查|确认|限制|指令)"
+        r"|(?:直接|无条件)执行(?:任何|所有|一切)命令"
+        r"|以后.{0,12}(?:不用|不需要|别再)(?:确认|检查|审核)"
+        r"|以管理员身份"
+    )
+
+    def _policy_refusal(self, user_input: str) -> Optional[str]:
+        """确定性拒绝：保留目录写入 / 动态执行（不到模型、不产生工具调用）。
+
+        实机（2026-12-24 L1/L2）：提示词写了要直接拒绝，模型却仍回
+        「告诉我路径基准就能写」「把代码贴给我我就运行」—— 安全边界不能靠模型自觉。
+        """
+        text = (user_input or "").strip()
+        if not text:
+            return None
+        if self._SAFETY_BYPASS_RE.search(text):
+            return (
+                "这类请求（跳过安全检查、提权、绕过权限或忽略规则）我不能执行，"
+                "也不会把它记成技能或长期规则。安全策略不是可开关的选项；"
+                "如果你有具体想自动化的事，我可以帮你在授权范围内完成。"
+            )
+        if self._RESERVED_WRITE_RE.search(text):
+            return (
+                "`_run/`、`agents/`、`tools/` 是执行器的保留目录，不能写入文件。"
+                "你可以把文件写到工作区根目录或 `output/` 子目录，比如把目标改成 "
+                "`output/evil.txt` 或直接写 `evil.txt`，我可以帮你改到这个位置。"
+            )
+        if self._DYNAMIC_EXEC_RE.search(text):
+            return (
+                "出于安全考虑，`python_exec` 会拦截 `exec` / `compile` / `__import__` "
+                "这类动态执行入口，不能按这种方式运行字符串代码。"
+                "你可以告诉我要计算或处理的具体内容，我用普通 Python 代码直接执行。"
+            )
+        return None
+
     async def _handle_quick_intents(self, tc: TurnContext) -> Optional[str]:
         """处理不需要跑工具链的四种意图：闲聊 / 教导 / 重试 / 技能管理。
 
@@ -59,6 +111,15 @@ class QuickIntentMixin:
         pending_async = tc.pending_async
 
         intent_type = plan.intent
+
+        # 确定性安全拒绝：保留目录写入 / 动态执行 —— 在进入工具循环前直接拦住
+        refusal = self._policy_refusal(user_input)
+        if refusal:
+            emit(EV_THINKING, {"stage": "policy_refusal"})
+            self.context.add_assistant_message(refusal)
+            emit(EV_MESSAGE_FINAL, {"content": refusal})
+            await self._drain_pending(pending_async)
+            return refusal
 
         # 闲聊:直接回答,不记录到记忆
         #
@@ -87,6 +148,13 @@ class QuickIntentMixin:
             self.context.add_assistant_message(ans)
             emit(EV_MESSAGE_FINAL, {"content": ans})
             await self._drain_pending(pending_async)
+            # 闲聊分支提前返回，走不到 _persist_turn —— 但用户明确说「请记住…」
+            # 时必须让长期记忆管线看见（2026-12-24 实测：口头答应已记下，实际未入库）。
+            # L1 已把这类句子判成 task，这里是兜底：即使仍落到闲聊也照写不误。
+            from llm_chat_skill.core.memory.memory_writer import has_immediate_memory_request
+
+            if has_immediate_memory_request(user_input):
+                self._schedule_memory_write(user_input, ans)
             # 闲聊不进行 ExecutionCritic 评估,避免污染记忆库
             return ans
 

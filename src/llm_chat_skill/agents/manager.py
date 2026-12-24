@@ -26,6 +26,7 @@ from llm_chat_skill.agents.confirm import (
 from llm_chat_skill.agents.intents import (
     classify_l1,
     needs_referent_clarification,
+    needs_task_plan,
     plan_from_label,
     recent_turns,
 )
@@ -146,7 +147,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         }
 
         # ===== L0 结构守卫(0 次 LLM) =====
-        decided = self._guard_plan(user_input, context)
+        decided = self._guard_plan(user_input, context) or self._selfquery_plan(user_input)
         if decided is not None:
             return decided
 
@@ -396,6 +397,30 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
             "rationale": "用户在断言工作状态，先看一眼磁盘再回答",
         }
 
+    def _selfquery_plan(self, user_input: str) -> Optional[PlanResult]:
+        """「你记得我什么 / 我有哪些偏好」→ 直接依据画像清单回答，不规划工具。
+
+        实机（2026-12-24 M7）：自述型提问被判成 task 后，模型会调
+        `read_text_file("agent_preferences.md")` 去翻工作区遗留的旧 md，
+        凭过时文件给出与实际长期记忆库不符的清单。这里直接短路到闲聊分支，
+        由 `_profile_selfquery_block` 注入权威画像清单。
+        """
+        try:
+            from llm_chat_skill.core.memory.profile_selfquery import is_profile_selfquery
+        except ImportError:
+            return None
+        if not is_profile_selfquery(user_input):
+            return None
+        return PlanResult(
+            intent=IntentType.CHITCHAT,
+            intent_detail="用户画像自述，直接依据画像清单回答",
+            selected_skill=None,
+            tool_tasks=[],
+            need_llm=False,
+            intent_layer="L0",
+            intent_confidence=1.0,
+        )
+
     def _guard_plan(
         self, user_input: str, context: Optional[Context]
     ) -> Optional[PlanResult]:
@@ -462,6 +487,11 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
                 f"L1 判为 task (置信度 {decision.confidence}),进入 L2 规划",
             )
             return decision, None
+
+        # 句子本身是明确写/改文件请求时不能当 retry（否则回"无工具可重试"就结束）
+        if decision.label is IntentLabel.RETRY and needs_task_plan(user_input):
+            self.logger.info("Manager", "L1 判 retry 但句子是明确写/改请求，改走 L2 规划")
+            return None, None
 
         self.logger.info(
             "Manager",
