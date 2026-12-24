@@ -130,7 +130,7 @@ class FeedbackMixin:
                     f"失败工具={failed}",
                 )
             return check.annotated
-        except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, NotImplementedError) as exc:
             downgrade(exc, where='core/agent.py')
             return ans
 
@@ -167,8 +167,46 @@ class FeedbackMixin:
             downgrade(exc, where='core/agent.py')
         return ""
 
+    #: 纠正语里的高频虚词，不拿来做目标轮匹配
+    _CORRECTION_STOPWORDS = frozenset({
+        "不对", "不是", "刚才", "偏好", "用了", "是否", "我的", "你的",
+        "我说", "你说", "这个", "那个", "什么", "怎么", "一下", "没有",
+    })
+
+    def _locate_correction_ctx(self, signal: CorrectionSignal):
+        """按纠正语里的具体内容定位**被纠正的那一轮**，而不是总假定是上一轮。
+
+        2026-12-23 实机探查：用户说「不对，我说的偏好是不用 f-string，你刚才是不是用了？」，
+        系统却去重评上一轮天气查询。这里从最近的历史回答里按关键词回溯，
+        优先命中"有工具执行"的轮次，并把该轮回答片段交给回答层核对。
+        """
+        import re
+
+        tokens = re.findall(r"[A-Za-z0-9_\-]{2,}|[\u4e00-\u9fff]{2,6}", signal.text or "")
+        keywords = [t for t in tokens if t.lower() not in self._CORRECTION_STOPWORDS][:8]
+        if not keywords:
+            return None, ""
+        # f-string 这类语法偏好，用户说的是名字，代码里出现的是 f"..." / f'...'
+        extra_patterns = ['f"', "f'"] if any("f-string" in k.lower() for k in keywords) else []
+        hints = getattr(self, "_exec_answer_texts", None) or {}
+        fallback = None
+        for eid, ans in reversed(list(hints.items())):
+            ctx = (self._exec_ctxs or {}).get(eid)
+            if ctx is None or not ans:
+                continue
+            low = ans.lower()
+            hit = any(k.lower() in low for k in keywords) or any(p in ans for p in extra_patterns)
+            if not hit:
+                continue
+            # 实际写出了 f-string 代码块的轮次优先于只在文字里讨论偏好的轮次
+            if extra_patterns and any(p in ans for p in extra_patterns) and "```" in ans:
+                return ctx, ans[:800]
+            if fallback is None:
+                fallback = (ctx, ans[:800])
+        return fallback or (None, "")
+
     def _apply_correction(self, signal: CorrectionSignal):
-        """把纠正信号接到**上一轮**的执行上。
+        """把纠正信号接到**被纠正的那一轮**执行上（默认上一轮）。
 
         上一轮 critic 已经跑完并记了"成功";现在用户说不对,
         就要**用纠正信息重评一次**,并把那条成功记录撤掉 ——
@@ -177,8 +215,15 @@ class FeedbackMixin:
         Returns:
             asyncio.Future 或 None(没有可重评的上下文时)
         """
-        ctx = self._last_exec_ctx
+        ctx, excerpt = self._locate_correction_ctx(signal)
+        if ctx is None:
+            ctx = self._last_exec_ctx
         self._last_exec_ctx = None
+        if excerpt:
+            self.context.metadata["correction_target_excerpt"] = excerpt
+            self.logger.info(
+                "Agent", f"纠正按内容定位到执行轮次: {getattr(ctx, 'execution_id', '')}"
+            )
         if ctx is None:
             self.logger.info("Agent", "检测到用户纠正,但没有对应的上一轮执行上下文")
             return None

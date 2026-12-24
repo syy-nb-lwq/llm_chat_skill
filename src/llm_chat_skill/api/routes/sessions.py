@@ -13,6 +13,27 @@ from llm_chat_skill.api.routes.artifacts import _purge_upload_dir
 
 router = APIRouter()
 
+
+def _message_payload(m) -> dict:
+    """历史消息 → 前端恢复对话用的结构。
+
+    只发图片、没写字时，库里存的是系统补的默认提问（否则 L0「空输入」守卫
+    会判成澄清）；展示时还原成空正文 —— 与发送时用户看到的气泡一致。
+    """
+    from llm_chat_skill.core.runtime.image_payload import IMAGE_ONLY_PROMPT
+
+    images = list(getattr(m, "images", None) or [])
+    content = m.content or ""
+    if images and content == IMAGE_ONLY_PROMPT:
+        content = ""
+    return {
+        "role": m.role,
+        "content": content,
+        "created_at": m.created_at,
+        "images": images,
+    }
+
+
 @router.get("/api/sessions")
 @require_auth
 async def list_sessions():
@@ -75,10 +96,7 @@ async def get_my_session_messages(request: Request, limit: int = 200):
     return {
         "session_id": session_id,
         "count": len(msgs),
-        "messages": [
-            {"role": m.role, "content": m.content, "created_at": m.created_at}
-            for m in msgs
-        ],
+        "messages": [_message_payload(m) for m in msgs],
     }
 
 @router.get("/api/sessions/{session_id}/messages")

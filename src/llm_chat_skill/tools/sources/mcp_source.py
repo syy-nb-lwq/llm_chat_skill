@@ -8,6 +8,52 @@ from typing import Any, Dict, List, Optional
 from llm_chat_skill.tools.base import ToolParam, ToolResult, ToolSchema
 from llm_chat_skill.tools.sources.base import SourceType, ToolSource, ToolSourceBase
 from llm_chat_skill.core.policy.exception_policy import downgrade
+from llm_chat_skill.core.policy.workspace_paths import WorkspacePathError, guard_write
+from llm_chat_skill.infra.paths import MEMORY_DIR
+
+
+def _workspace_root():
+    """MCP 写路径守卫的工作区根 —— 与 `tools/script_writer.workspace_dir()` 同源。"""
+    return MEMORY_DIR / "workspace"
+
+
+def guard_mcp_write_params(tool_name: str, params: Dict[str, Any], workspace_root=None):
+    """MCP 写类工具也过 `workspace_paths.guard_write` 这一份判据。
+
+    **为什么需要**（2026-12-23 实机探查）：MCP filesystem 的 `write_file`
+    绕过 `guard_write`，成功写入 `memory/workspace/_run/forbidden.txt`；
+    而下载口 `/api/artifacts` 按 `workspace_paths` 拒绝 `_run/` ——
+    同一个 workspace，写口比下载口松，正是"判据分散"要消灭的漏洞。
+
+    只裁决**落在 workspace 根内**的写目标：仓库根 / 用户授权目录里的文件
+    仍由 MCP 服务器自身的 allowed roots 约束，不在这里误伤。
+
+    Returns:
+        `None` 表示放行；否则返回可直接放进 `ToolResult.error` 的拒绝原因。
+    """
+    if not _is_write_tool(tool_name) or not isinstance(params, dict):
+        return None
+    root = workspace_root or _workspace_root()
+    for key in _PATH_PARAM_KEYS & set(params.keys()):
+        value = params[key]
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            try:
+                from pathlib import Path
+
+                p = Path(item.strip()).expanduser()
+                if not p.is_absolute():
+                    continue
+                try:
+                    rel = p.relative_to(root)
+                except ValueError:
+                    continue
+                guard_write(rel, root)
+            except WorkspacePathError as exc:
+                return f"写路径被拒绝[{exc.code}]: {exc}"
+    return None
 
 
 def parse_server_command(server_path: str) -> List[str]:
@@ -67,6 +113,7 @@ def build_tool_schema(name: str, description: str, input_schema: Dict) -> ToolSc
             type=(param_info or {}).get("type", "string"),
             description=(param_info or {}).get("description", ""),
             required=param_name in required,
+            enum=(param_info or {}).get("enum"),
         ))
 
     return ToolSchema(
@@ -81,6 +128,77 @@ _PATH_PARAM_KEYS = frozenset({"path", "paths", "source", "destination", "target"
 
 #: 这些工具是**写**，目标可能还不存在 —— 不能因为"找不到"就交回服务器按 cwd 拼
 _WRITE_TOOL_HINTS = ("write", "create", "edit", "move", "copy", "mkdir", "rename")
+
+
+def _is_write_tool(tool_name: str) -> bool:
+    return any(h in (tool_name or "").lower() for h in _WRITE_TOOL_HINTS)
+
+
+def _is_under(path, roots) -> bool:
+    """path 是否落在任一授权根内（只做判断，不建任何东西）。"""
+    try:
+        target = path.resolve()
+    except OSError:
+        return False
+    for root in roots:
+        try:
+            if target.is_relative_to(root.resolve()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def ensure_parent_dirs(tool_name: str, params: Dict[str, Any]) -> List[str]:
+    """写类工具调用前把父目录建好。
+
+    **实机（2026-12-21）**：模型 `write_file('workspace/local_agent/agent_server.py')`
+    → `resolve_target` 落到 `memory/workspace/local_agent/...`，但那个子目录
+    不存在 → MCP filesystem 回 `ENOENT`；模型不会自己先 `create_directory`，
+    而旧代码又把 `ENOENT` 当成功，于是它以为写好了、实际啥都没有。
+
+    只在「工作区 / 授权目录 / 进程 cwd」内部建；根外的绝对路径一律不碰 ——
+    建了 MCP 服务器也不会让写（它的 allowed roots 比这更窄）。
+
+    Returns:
+        新建出来的目录（字符串），用于日志；没有需要建的就返回空列表。
+    """
+    if not isinstance(params, dict) or not _is_write_tool(tool_name):
+        return []
+
+    try:
+        from pathlib import Path
+
+        from llm_chat_skill.core.policy.path_resolver import authorized_roots
+    except (ImportError, OSError, RuntimeError) as exc:
+        downgrade(exc, where="tools/sources/mcp_source.py")
+        return []
+
+    roots = list(authorized_roots())
+    try:
+        roots.append(Path.cwd())
+    except OSError:
+        pass
+
+    created: List[str] = []
+    for key in _PATH_PARAM_KEYS & set(params.keys()):
+        value = params[key]
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            try:
+                p = Path(item.strip()).expanduser()
+                if not p.is_absolute():
+                    continue
+                parent = p.parent
+                if parent.exists() or not _is_under(parent, roots):
+                    continue
+                parent.mkdir(parents=True, exist_ok=True)
+                created.append(str(parent))
+            except (OSError, RuntimeError) as exc:
+                downgrade(exc, where="tools/sources/mcp_source.py")
+    return created
 
 
 def prepare_path_params(tool_name: str, params: Dict[str, Any]) -> tuple:
@@ -101,7 +219,7 @@ def prepare_path_params(tool_name: str, params: Dict[str, Any]) -> tuple:
 
     from llm_chat_skill.core.policy.path_resolver import resolve_input, resolve_target
 
-    is_write = any(h in tool_name.lower() for h in _WRITE_TOOL_HINTS)
+    is_write = _is_write_tool(tool_name)
     out: Dict[str, Any] = dict(params)
     notes: List[str] = []
 
@@ -125,6 +243,24 @@ def prepare_path_params(tool_name: str, params: Dict[str, Any]) -> tuple:
             except OSError:
                 converted.append(item)
                 continue
+
+            # `workspace` / `workspace/xxx` 前缀统一映射到工作区根（与 read_file /
+            # python_exec 同口径）。否则 `resolve_input` 会撞上某个根下同名的
+            # `workspace` 子目录（实测 `memory/workspace/workspace` 把 path="workspace"
+            # 抢走，list_directory 列的是子目录里的文件）。
+            norm = text.replace("\\", "/").rstrip("/")
+            if norm.lower() == "workspace" or norm.lower().startswith("workspace/"):
+                try:
+                    from llm_chat_skill.tools.script_writer import workspace_dir
+
+                    ws_root = Path(workspace_dir())
+                    rel = norm[len("workspace"):].lstrip("/")
+                    cand = ws_root / rel if rel else ws_root
+                    if is_write or cand.exists():
+                        converted.append(str(cand))
+                        continue
+                except (OSError, RuntimeError, ValueError):
+                    pass
 
             res = resolve_input(text)
             if res.ok:
@@ -310,24 +446,78 @@ class MCPSource(ToolSourceBase):
 
         # 相对路径由我们解析，别交给服务器的 cwd
         params, path_notes = prepare_path_params(tool_name, params or {})
+        # 写类工具统一过工作区写路径守卫（`_run/` `agents/` `tools/` 与软链越界）
+        reject = guard_mcp_write_params(tool_name, params)
+        if reject is not None:
+            return ToolResult(success=False, error=reject)
+        # 写类工具：父目录不存在时 MCP filesystem 只会回 ENOENT，模型不会
+        # 自己先 create_directory —— 这里替它建好（只在授权根内部）。
+        ensure_parent_dirs(tool_name, params)
 
         try:
             if self._process:
                 # stdio 通信
-                result = await self._call_stdio(tool_name, params)
+                response = await self._call_stdio(tool_name, params)
             else:
                 # HTTP 通信
-                result = await self._call_http(tool_name, params)
+                response = await self._call_http(tool_name, params)
 
-            if result.get("error"):
+            # **JSON-RPC 层错误**：`{"error": {...}}`。
+            # 以前 `_call_stdio` 只取 `response["result"]`，这个错误被直接丢掉。
+            if isinstance(response, dict) and response.get("error"):
                 return ToolResult(
                     success=False,
-                    error=self._with_notes(str(result["error"]), path_notes),
+                    error=self._with_notes(
+                        self._describe_rpc_error(response["error"]), path_notes
+                    ),
                 )
 
-            return ToolResult(success=True, data=result.get("content", result))
+            payload = response.get("result", response) if isinstance(response, dict) else response
+
+            # **MCP 工具级错误**：`result.isError == true`，错误文案在 content 里。
+            #
+            # 实机（2026-12-21）：`write_file` 写一个不存在的父目录，服务器返回
+            #     {"content":[{"type":"text","text":"ENOENT: no such file ..."}],
+            #      "isError": true}
+            # 旧代码只看 `result.get("error")` —— 那个字段 MCP 服务器从不给，
+            # 于是失败被当成成功（日志里是 `write_file 执行成功`），模型只能
+            # 事后编一套"我查了文件，不存在"的说法。
+            if isinstance(payload, dict) and payload.get("isError"):
+                return ToolResult(
+                    success=False,
+                    error=self._with_notes(
+                        self._content_text(payload) or "MCP 工具返回错误", path_notes
+                    ),
+                )
+
+            content = payload.get("content", payload) if isinstance(payload, dict) else payload
+            return ToolResult(success=True, data=content)
         except Exception as e:
             return ToolResult(success=False, error=self._with_notes(str(e), path_notes))
+
+    @staticmethod
+    def _describe_rpc_error(err: Any) -> str:
+        if isinstance(err, dict):
+            msg = err.get("message") or err.get("data") or err
+            code = err.get("code")
+            return f"MCP 协议错误 {code}: {msg}" if code is not None else f"MCP 协议错误: {msg}"
+        return f"MCP 协议错误: {err}"
+
+    @staticmethod
+    def _content_text(payload: Dict) -> str:
+        """把 MCP 结果的 content 数组拼成纯文本（错误文案就在里面）。"""
+        items = payload.get("content")
+        if not isinstance(items, list):
+            items = [items] if items else []
+        parts: List[str] = []
+        for item in items:
+            if isinstance(item, dict):
+                text = item.get("text")
+                if text:
+                    parts.append(str(text))
+            elif isinstance(item, str) and item:
+                parts.append(item)
+        return "\n".join(parts).strip()
 
     @staticmethod
     def _with_notes(message: str, notes: List[str]) -> str:
@@ -511,12 +701,16 @@ class MCPSource(ToolSourceBase):
         except Exception as exc:
             downgrade(exc, where='tools/sources/mcp_source.py')
     async def _call_stdio(self, tool_name: str, params: Dict) -> Dict:
-        """通过 stdio 调用工具"""
-        response = await self._send_request("tools/call", {
+        """通过 stdio 调用工具。
+
+        **返回完整的 JSON-RPC 响应**（含 `error` / `result`），由 `call_tool`
+        决定成功还是失败 —— 原先这里 `response.get("result", {})` 会把
+        JSON-RPC 层的 `error` 吞掉，失败就成了"成功但无数据"。
+        """
+        return await self._send_request("tools/call", {
             "name": tool_name,
             "arguments": params,
         })
-        return response.get("result", {})
 
     async def _call_http(self, tool_name: str, params: Dict) -> Dict:
         """通过 HTTP 调用工具"""

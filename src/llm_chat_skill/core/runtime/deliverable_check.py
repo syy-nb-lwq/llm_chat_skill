@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +56,34 @@ _PATH_TOKEN_RE = re.compile(
 #: 明显不是路径的东西
 _SKIP_TOKEN_RE = re.compile(r"^(https?://|www\.|/api/|\.\.?[/\\])", re.IGNORECASE)
 
+#: 这些语境下提到文件名是"建议/提及/要求读取"，不是"本轮已生成的交付物"
+#: （2026-12-23 实机探查：回答建议用户"也可以看 package.json / README.txt"，
+#: 被误判成缺失并追加 3 条「⚠️ 并未生成」）
+_MENTION_HINTS = (
+    "也可以", "比如", "试试", "建议", "可以改", "改成", "参考", "看看",
+    "是否", "请告诉我", "传上来", "读一下", "而非", "不是", "没有", "未",
+    "如果", "或者", "除了", "这类", "那种", "要确认", "想确认", "把文件",
+    # 说明「目录/工作区里有哪些文件」是陈述现状，不是声称本轮交付
+    "工作区里", "目录里", "里有", "包含", "其中",
+    # 举例 / 占位的路径（「例如 `D:\...\xxx.png`」）不是交付物
+    "例如", "举例", "示例",
+)
+
+#: token 附近出现这些词 = 在报告「已删除 / 不存在」，缺文件是预期结果
+_DELETION_HINTS = ("删除", "删掉", "清理", "移除", "已删", "不存在", "没有这个文件")
+
+
+def _is_mention_context(ans: str, start: int) -> bool:
+    """token 前文是否属于"提及/建议"而非"声称已生成"。"""
+    prefix = ans[max(0, start - 40):start]
+    return any(h in prefix for h in _MENTION_HINTS)
+
+
+def _is_deletion_context(ans: str, start: int, end: int) -> bool:
+    """token 附近是否在说「已删除 / 不存在」。"""
+    window = ans[max(0, start - 30): min(len(ans), end + 30)]
+    return any(h in window for h in _DELETION_HINTS)
+
 
 @dataclass
 class CheckResult:
@@ -86,6 +115,9 @@ def _looks_like_deliverable(token: str, raw: str) -> bool:
         return False
     if _ext_of(token) not in DELIVERABLE_EXTS:
         return False
+    # 示例/占位路径（`D:\...\xxx.png`、`foo_xxx.txt`）不是真实交付物
+    if "..." in token or "…" in token or "xxx" in token.lower():
+        return False
     # 只认"被引起来"或"带路径分隔符"的 —— 正文里随口提一句文件名不算交付
     quoted = any(q in raw for q in ("`", '"', "'", "“", "”"))
     has_sep = "/" in token or "\\" in token
@@ -99,6 +131,10 @@ def _candidate_tokens(ans: str) -> List[str]:
         if not token:
             continue
         raw = match.group(0)
+        if _is_mention_context(ans, match.start()):
+            continue
+        if _is_deletion_context(ans, match.start(), match.end()):
+            continue
         if _looks_like_deliverable(token, raw):
             out.append(token)
     # 去重保序
@@ -115,27 +151,71 @@ def _normalize(token: str) -> str:
     return token.replace("\\", "/").lstrip("./")
 
 
+def _find_by_name(root: Path, name: str, max_depth: int = 4, max_seen: int = 20000) -> Optional[Path]:
+    """在工作区子目录里按**文件名**找（只给裸文件名用）。
+
+    **为什么需要**（实机 2026-12-22）：回答里写 `` `使用说明.md` `` 这种裸文件名，
+    文件其实在 `workspace/local_agent/使用说明.md`。`_resolve` 原来只看
+    `workspace_root/使用说明.md` 和进程 cwd，于是把**存在的**文件判成 missing
+    → 追加「⚠️ 并未生成」→ 模型下一轮把这条警告当事实复述
+    「使用说明.md 依然不存在」。
+
+    有深度与总量上限：这是兜底存在性判断，不能为一个大工作区把一轮拖慢。
+    """
+    try:
+        base_depth = len(root.parts)
+        seen = 0
+        for dirpath, dirnames, filenames in os.walk(root):
+            cur = Path(dirpath)
+            if len(cur.parts) - base_depth >= max_depth:
+                dirnames[:] = []
+            for fn in filenames:
+                seen += 1
+                if seen > max_seen:
+                    return None
+                if fn == name:
+                    return cur / fn
+    except OSError:
+        pass
+    return None
+
+
 def _resolve(root: Path, token: str) -> Optional[Path]:
     """在工作区里找这个 token。
 
     - 直接命中（相对路径或绝对路径）；
+    - 裸文件名 → 在工作区子目录里按名字找；
     - 命中"第一段是前缀"的简写（`样片_镜头01/03/04.mp4` 这种）。
     """
     norm = _normalize(token)
-    direct = (root / norm)
-    try:
-        if direct.is_file():
-            return direct
-    except OSError:
-        pass
+    # `python_exec` 的产物路径以 `workspace/` 开头，而 root 已是 workspace 根
+    candidates = [root / norm]
+    if norm.startswith("workspace/"):
+        candidates.append(root / norm[len("workspace/"):])
+    for direct in candidates:
+        try:
+            if direct.is_file():
+                return direct
+        except OSError:
+            pass
+    # 裸文件名（没有目录段）：工作区子目录里按文件名找
+    if "/" not in norm and "\\" not in token:
+        hit = _find_by_name(root, norm)
+        if hit is not None:
+            return hit
     # 简写：`样片_镜头01/03/04.mp4` → 用第一段做前缀找
     first = norm.split("/")[0]
-    if first and first != norm:
+    # **盘符不是 glob 模式**：绝对路径的第一段是 `D:`，`root.rglob("D:*")`
+    # 在 3.13 抛 `NotImplementedError: Non-relative patterns are unsupported`
+    # —— 它不是 OSError，下面接不住，会一路炸穿 `_verify_deliverables`。
+    # 实机（2026-12-21）：write_file 失败后回答引用了绝对路径，整轮连
+    # message_final 都没发出去。
+    if first and first != norm and ":" not in first:
         try:
             for path in root.rglob(first + "*"):
                 if path.is_file():
                     return path
-        except OSError:
+        except (OSError, NotImplementedError):
             pass
     # 绝对路径也看一眼
     try:

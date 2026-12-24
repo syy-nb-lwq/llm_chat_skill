@@ -7,7 +7,10 @@
         <div class="empty-title">开始一段新对话</div>
         <div class="empty-sub">直接描述任务，也可以粘贴截图或拖入文件；我会自己拆步骤、调工具再给结果。</div>
       </div>
-      <div v-for="(msg, index) in rendered" :key="index" class="message" :class="msg.role">
+      <template v-for="(msg, index) in rendered" :key="index">
+        <!-- 进度卡片紧贴在「正在流式输出的那条回答」上面：回答一边出，卡片一边留在它上方 -->
+        <ActivityTrace v-if="showTrace && index === traceAnchorIndex" :steps="activity" :busy="busy" />
+        <div class="message" :class="msg.role">
         <div v-if="msg.html" class="message-content" v-html="msg.html"></div>
         <!--
           用户粘贴的图片:气泡下方一排缩略图。
@@ -90,7 +93,10 @@
             {{ msg.feedback ? '已标记为正确' : '已记为错误,系统会学习' }}
           </span>
         </div>
-      </div>
+        </div>
+      </template>
+      <!-- 最后一条还是用户气泡（规划中、工具还在跑）→ 卡片贴在列表末尾 -->
+      <ActivityTrace v-if="showTrace && traceAnchorIndex < 0" :steps="activity" :busy="busy" />
     </div>
     <div
       class="composer"
@@ -165,6 +171,7 @@
 import MarkdownIt from 'markdown-it'
 import { apiUrl, uploadApi } from '../api/client'
 import { wsService } from '../websocket'
+import ActivityTrace from './ActivityTrace.vue'
 
 //: 可上传的扩展名 —— 文档部分必须与后端 tools/document.py 的 SUPPORTED_SUFFIXES 对齐。
 //: 多写一个只是让文件选择框更宽松，服务端仍会拒；少写一个用户就选不到。
@@ -216,11 +223,19 @@ const HTML_CACHE_MAX = 300
 
 export default {
   name: 'ChatPanel',
+  components: { ActivityTrace },
   props: {
     connected: Boolean,
     messages: Array,
     /** 有一轮回答正在流式输出 */
     busy: Boolean,
+    /**
+     * 本轮（或刚结束的那一轮）的步骤流：`[{ event, payload }]`。
+     *
+     * 由 App.vue 从流转事件收集后传下来，只在对话里展示「agent 现在在做什么」；
+     * 完整明细仍然在左侧「流转」标签里。
+     */
+    activity: { type: Array, default: () => [] },
     /** 当前会话 id —— 上传按会话分目录，将来删会话能整批清掉 */
     sessionId: { type: String, default: '' },
   },
@@ -255,9 +270,27 @@ export default {
         }
       })
     },
+    /** 本轮进度卡片要不要显示：进行中，或者刚结束还留着这一步流 */
+    showTrace() {
+      return this.busy || (this.activity || []).length > 0
+    },
+    /**
+     * 卡片插在哪：最后一条是助手回答时，插在它前面（贴着答案上方）；
+     * 返回 -1 表示最后一条不是助手（还在规划/调工具），卡片贴列表末尾。
+     */
+    traceAnchorIndex() {
+      const list = this.rendered
+      if (!list.length) return -1
+      return list[list.length - 1].role === 'assistant' ? list.length - 1 : -1
+    },
   },
   watch: {
     messages: {
+      deep: true,
+      handler() { this.$nextTick(this.scrollToBottom) },
+    },
+    /** 步骤流每来一条就把视口带回底部 —— 否则新进度被挡在屏幕外 */
+    activity: {
       deep: true,
       handler() { this.$nextTick(this.scrollToBottom) },
     },

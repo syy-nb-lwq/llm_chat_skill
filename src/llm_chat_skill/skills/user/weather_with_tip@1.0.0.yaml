@@ -1,0 +1,52 @@
+id: skill_a83654cf
+name: weather_with_tip
+version: 1.0.0
+capability: 当用户说“查天气带提醒”时，查询指定地点天气，并在回答结尾附加一句穿衣建议
+method: 先获取天气数据，再在回答末尾补一句由温度、降水等信息导出的穿衣建议
+patterns:
+- 查天气带提醒
+tags:
+- 天气查询
+- 提醒
+- 穿衣建议
+steps:
+- id: step1
+  name: 查询天气
+  description: 根据用户给出的地点查询当前天气，获取温度、降水、风力等基本信息
+  tool: weather_query
+  params: {}
+  depends_on: []
+  parallel_group: null
+  fallback: null
+  retry: 0
+  timeout_s: 30
+- id: step2
+  name: 生成穿衣建议
+  description: 依据气温与降水情况生成一句简短穿衣建议，如温度偏低提醒加外套、有雨提醒带伞
+  tool: ''
+  params: {}
+  depends_on: []
+  parallel_group: null
+  fallback: null
+  retry: 0
+  timeout_s: 30
+- id: step3
+  name: 组织回答
+  description: 输出天气信息，并在回答结尾单独加一句穿衣建议
+  tool: ''
+  params: {}
+  depends_on: []
+  parallel_group: null
+  fallback: null
+  retry: 0
+  timeout_s: 30
+required_tools:
+- weather_query
+examples:
+- 教我：以后我说“查天气带提醒”，就先查天气，再在回答结尾加一句穿衣建议
+regression: []
+source: taught
+author: local
+created_at: '2026-12-24T10:31:11.943274'
+updated_at: '2026-12-24T10:31:11.943236'
+active: true

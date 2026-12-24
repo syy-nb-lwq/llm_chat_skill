@@ -482,6 +482,12 @@ def _build_env() -> Dict[str, str]:
     env["PYTHONHASHSEED"] = "0"
     # 不要让 sitecustomize 之类的东西影响行为
     env["PYTHONNOUSERSITE"] = "1"
+    # 工作区根目录的绝对路径：子进程 cwd 是临时沙箱，相对路径看不到
+    # workspace 里的文件（docs/40 P1-2）。这里只给路径，不含任何密钥。
+    try:
+        env["WORKSPACE_DIR"] = str(_workspace_dir())
+    except OSError:
+        pass
     return env
 
 
@@ -508,6 +514,8 @@ class PythonExecTool(Tool):
         # 却不知道是被解析到了执行目录里（实机日志 2026-12-02）。
         "注意: 工作目录是**执行沙箱**(不是你的项目根)，"
         "读写用户工程里的文件请用**绝对路径**; 相对路径只对本次产物有意义。"
+        "工作区根目录在环境变量 `WORKSPACE_DIR` 里"
+        "(用 `import os; os.environ['WORKSPACE_DIR']` 拼绝对路径访问工作区已有文件)。"
         "生成的文件会作为产物返回,路径在 artifacts 里。"
         "**产物放到当前目录就行**(例如 `output/a.mp4` 或 `a.mp4`),"
         "不要再套一层 `workspace/` 前缀 —— 否则会变成 workspace/workspace/… 的套娃路径。"
@@ -1062,6 +1070,13 @@ def _resolve_workspace_script(script_path: str) -> Optional[Path]:
     ws = _workspace_dir().resolve()
     raw = Path(script_path)
     candidates = [raw] if raw.is_absolute() else [ws / raw]
+    # 与 MCP filesystem 的路径口径对齐：MCP 把 `workspace/probe_sum.py` 解析为
+    # `memory/workspace/probe_sum.py`，而 python_exec 的基准已经是 workspace 根，
+    # 直接拼会变成 `memory/workspace/workspace/probe_sum.py`（实机探查 2026-12-23）。
+    if not raw.is_absolute():
+        parts = raw.parts
+        if parts and parts[0].lower() == "workspace" and len(parts) > 1:
+            candidates.append(ws / Path(*parts[1:]))
     for cand in candidates:
         try:
             resolved = cand.resolve()

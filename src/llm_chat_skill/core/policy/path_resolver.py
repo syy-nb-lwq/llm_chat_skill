@@ -185,16 +185,35 @@ def resolve_target(raw: str) -> Optional[Path]:
     if p.is_absolute():
         return p
 
-    roots = _search_roots()
     parts = p.parts
 
+    # 裸文件名（没有目录段）默认落到工作区根：用户说「保存到工作区，文件名 x」时，
+    # 产物应该进 memory/workspace，而不是仓库根（2026-12-24 实测：写到了
+    # D:\pythonProject\llm_chat_skill\hangzhou_trip.md）。
+    if len(parts) == 1:
+        try:
+            from llm_chat_skill.tools.script_writer import workspace_dir
+
+            ws = Path(workspace_dir())
+            if ws.is_dir():
+                return ws / p
+        except (ImportError, OSError, RuntimeError) as exc:
+            downgrade(exc, where="core/policy/path_resolver.py")
+
+    roots = _search_roots()
     if len(parts) > 1:
         head = parts[0].lower()
         for label, root in roots:
             if head in (root.name.lower(), label.lower()):
                 return root.joinpath(*parts[1:])
 
-    for _label, root in roots:
-        if (root / p.parent).is_dir():
-            return root / p
+    # 父目录存在就挂过去：**先工作区/授权目录，再 cwd** —— 写产物默认不应该落在仓库根
+    ordered: List[Path] = list(authorized_roots())
+    ordered.append(Path.cwd())
+    for root in ordered:
+        try:
+            if (root / p.parent).is_dir():
+                return root / p
+        except OSError:
+            continue
     return None

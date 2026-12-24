@@ -312,6 +312,10 @@ class SessionManager:
 
     async def _dispose_session(self, session: Session):
         await session.close()
+        try:
+            await session.agent.cancel_background()
+        except (AttributeError, RuntimeError) as exc:  # pragma: no cover - defensive cleanup
+            self.logger.warning("Session", f"cancel background failed: {exc}")
         for callback in session.dispose_callbacks:
             try:
                 result = callback()

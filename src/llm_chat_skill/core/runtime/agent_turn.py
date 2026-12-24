@@ -169,11 +169,18 @@ class TurnPipelineMixin:
                     id=task_id,
                     type=t.get("type", ""),
                     params=t.get("params", {}),
-                    depends_on=t.get("depends_on", []) or [],
+                    depends_on=list(t.get("depends_on", []) or []),
                     retry=int(t.get("retry", 0) or 0),
                     timeout_s=int(t.get("timeout_s", 30) or 30),
                     fallback_to=t.get("fallback_to"),
                 ))
+            # 写文件与运行同名脚本被并列规划时，补上「先写后跑」的依赖
+            # （docs/40 P1-1：并行执行导致 python_exec 报「脚本不存在」）
+            from llm_chat_skill.core.runtime.plan_deps import fill_script_dependencies
+
+            added = fill_script_dependencies(planned_tasks)
+            if added:
+                emit(EV_THINKING, {"stage": "deps_filled", "edges": added})
         tc.planned_tasks = planned_tasks
         return await self.learning.execute_dag(
             planned_tasks, on_tool_event,

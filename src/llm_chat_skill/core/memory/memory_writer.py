@@ -511,11 +511,21 @@ class MemoryWriter:
         if not user_input:
             return result
 
+        explicit = has_explicit_remember(user_input)
         try:
             candidates = await _extractor(user_input, context=context)
+            # 显式「记住」不允许静默落空：LLM 偶发返回非 JSON / 证据校验全丢时重试一次
+            if explicit and not candidates:
+                self.logger.warning("MemoryWriter", "显式记住请求抽取为空，重试一次")
+                candidates = await _extractor(user_input, context=context)
         except Exception as exc:
             self.logger.warning("MemoryWriter", f"候选提取失败: {exc}")
             return result
+
+        if explicit and not candidates:
+            self.logger.warning(
+                "MemoryWriter", "显式记住请求未能沉淀为画像，本轮仅保留在会话上下文中"
+            )
 
         await self._write_candidates(
             candidates, result=result, session_id=session_id, turn_id=turn_id

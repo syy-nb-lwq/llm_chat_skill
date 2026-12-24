@@ -126,6 +126,8 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         self._last_exec_ctx = None
         # 最近若干轮的执行上下文(供前端对历史消息打「不对」)
         self._exec_ctxs: "OrderedDict[str, Any]" = OrderedDict()
+        # execution_id → 该轮最终回答，供隐式纠正按内容定位目标轮次
+        self._exec_answer_texts: "OrderedDict[str, str]" = OrderedDict()
         # 后台反馈重评任务
         self._feedback_tasks: set = set()
         #: 轮末"附加价值"任务（critic / 技能收割 / 工具自修复）。
@@ -345,6 +347,15 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         不再靠局部变量在函数之间传递。
         """
         user_input = tc.user_input
+        # 只发图片、不写字：空串会被 L0 结构守卫判成「空输入 → 澄清」，
+        # 模型反而说没收到图片。有可用图片时补一句默认提问再往下走。
+        from llm_chat_skill.core.runtime.image_payload import resolve_input_text
+
+        resolved = resolve_input_text(user_input, tc.images)
+        if resolved != user_input:
+            user_input = resolved
+            tc.user_input = resolved
+        self.context.metadata.pop("correction_target_excerpt", None)
         # 先清空上一轮的 token：若本轮在建上下文之前就失败，
         # finally 里的 reset 也不会误动上一轮残留的 token。
         self._exec_tokens = ()
@@ -395,6 +406,16 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         except Exception as exc:
             downgrade(exc, where='core/agent.py')
         profile_block = self._get_profile_block(user_input)
+        # 自述型提问（"你记得我什么"）在 task 路径同样要看到全量画像清单 ——
+        # 原来只有 chitchat 快捷分支补了它（2026-12-24 复测：判成 task 后模型答"没拿到"）
+        try:
+            from llm_chat_skill.core.memory.profile_selfquery import selfquery_block
+
+            extra = selfquery_block(user_input, self.mem.long_term)
+            if extra:
+                profile_block = (profile_block + "\n\n" + extra).strip()
+        except (OSError, RuntimeError, ValueError, AttributeError) as exc:
+            downgrade(exc, where='core/agent.py')
         capability_block = self._get_capability_block()
 
         # 分阶段耗时记录(产品化的最低观测要求,见 core/trace.py)
@@ -625,6 +646,11 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
         实机（2026-12）：三项加起来 13s，而它们全跑在 `_end_turn` 里，
         会话队列串行 → 用户看到的"回答完了但发不出下一句"就是这个。
         """
+        # 记下执行 id → 最终回答，供隐式纠正按内容定位被纠正的轮次
+        if self.execution_id and tc.answer:
+            self._exec_answer_texts[self.execution_id] = tc.answer
+            while len(self._exec_answer_texts) > 20:
+                self._exec_answer_texts.popitem(last=False)
         # 长期记忆：把「这一问 + 这一答」交进累积窗口。
         #
         # 为什么放在轮末而不是轮首：归纳要看的是"用户问了什么、助手答了什么、
@@ -727,6 +753,23 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
 
         task.add_done_callback(_done)
 
+    async def cancel_background(self) -> None:
+        """会话回收/关停时取消所有在途后台任务，避免遗留 pending task。"""
+        tasks = [
+            t
+            for group in (
+                getattr(self, "_bg_tasks", ()),
+                getattr(self, "_memory_tasks", ()),
+                getattr(self, "_feedback_tasks", ()),
+            )
+            for t in tuple(group)
+            if not t.done()
+        ]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def flush_background(self, timeout: float = 0.0) -> None:
         """等后台任务跑完（测试 / 关停 / 需要顺序保证时用）。
 
@@ -803,6 +846,9 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, QuickIntentMixin, TurnPipelin
             self.logger.warning("Agent", f"工作记忆收尾失败: {exc}")
         finally:
             self.working = None
+
+        # 等本轮画像写入落库，避免「记住了」却因进程退出丢失
+        await self.flush_memory()
 
     def reset(self):
         """清空工作上下文。

@@ -29,6 +29,8 @@ class OrchestratorAgent(BaseAgent):
 - 不要在回答里写 ```json 的工具调用计划或参数 JSON —— 工具由别的环节执行,不需要你复述
 - 不要输出 <think>、 reasoning 之类的内部过程标记
 - 需要展示代码给用户看时,用 ```python 代码块是可以的;但不要把代码伪装成工具调用
+- 展示"已写入/已生成"的代码时,必须逐字照抄工具实际写入的内容;工具结果里只有路径、没有文件内容时,
+  只如实说明已写入及路径,不要自行编一份代码冒充磁盘上的真实文件
 违反以上任何一条,用户看到的就是一堆看不懂的标记,而不是你本来想给的答案。"""
 
     def system_prompt(
@@ -230,6 +232,12 @@ class OrchestratorAgent(BaseAgent):
                 elif len(content) > 400:
                     content = content[:400] + "..."
                 lines.append(f"- {role}: {content}")
+        excerpt = (getattr(context, "metadata", None) or {}).get(
+            "correction_target_excerpt"
+        )
+        if excerpt:
+            lines.append("【用户正在纠正的历史回答（以这里的原文为准核对，不要否认）】")
+            lines.append(excerpt)
         return "\n".join(lines).strip()
 
     def _build_execution_facts(self, tool_results: Dict[str, ToolResult]) -> str:

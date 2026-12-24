@@ -213,6 +213,11 @@ def _candidate_roots() -> List[Path]:
             downgrade(exc, where='tools/file_read.py')
         roots.append(ws / "_run")
         roots.append(ws)
+        # 仓库根兜底：服务从其他工作目录启动时，仍能读到 README.md / 配置等项目文件
+        from llm_chat_skill.infra.paths import REPO_ROOT
+
+        if REPO_ROOT not in roots:
+            roots.append(REPO_ROOT)
     except Exception as exc:
         downgrade(exc, where='tools/file_read.py')
     return roots

@@ -77,6 +77,7 @@ def _coerce_schema(schema: Any) -> Optional[ToolSchema]:
                 type=str((info or {}).get("type") or "string"),
                 description=str((info or {}).get("description") or ""),
                 required=name in required,
+                enum=(info or {}).get("enum"),
             )
             for name, info in props.items()
         ]

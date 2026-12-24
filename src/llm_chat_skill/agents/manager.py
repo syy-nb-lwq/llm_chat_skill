@@ -5,7 +5,7 @@
     L0 守卫层   纯规则,0 次 LLM。命中强结构信号就定案。
     L1 判别层   一次 LLM 调用,闭集分类(6 标签),带置信度。
     L2 规划层   LLM 规划工具/技能。**不再输出意图** —— 意图由 L1 给。
-    L3 澄清层   低置信 / 缺关键信息时提出澄清问题(尚未落地)
+    L3 澄清层   低置信 / 指代不明且缺关键信息时提出澄清问题(已落地)
 
 关键点:意图与规划**解耦**。意图错了不再污染规划,规划错了也不再回写意图,
 两者可以分别评估、分别优化。
@@ -25,6 +25,7 @@ from llm_chat_skill.agents.confirm import (
 )
 from llm_chat_skill.agents.intents import (
     classify_l1,
+    needs_referent_clarification,
     plan_from_label,
     recent_turns,
 )
@@ -166,8 +167,11 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         # ===== L2 规划层 =====
         plan = await self._llm_plan(user_input, context, intent_hint=decision, **shared)
         if plan is not None:
-            return await self._ensure_verified(
-                plan, user_input, context, intent_hint=decision, **shared
+            return self._guard_ambiguous_writes(
+                await self._ensure_verified(
+                    plan, user_input, context, intent_hint=decision, **shared
+                ),
+                user_input,
             )
 
         # 规划也没产出 → 兜底
@@ -470,6 +474,25 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
             layer="L1",
             confidence=decision.confidence,
             slots=decision.slots,
+        )
+
+    def _guard_ambiguous_writes(self, plan: PlanResult, user_input: str) -> PlanResult:
+        """指代不明 + 计划含写操作 → 升级 L3 澄清，不凭猜测改用户文件。"""
+        if not needs_referent_clarification(user_input, plan):
+            return plan
+        self.logger.info(
+            "Manager", "L2 计划含写操作，但用户指代不明 → 升级 L3 澄清"
+        )
+        return PlanResult(
+            intent=IntentType.CLARIFY,
+            intent_detail="指代对象不明,需要先确认再执行写操作",
+            selected_skill=None,
+            tool_tasks=[],
+            need_llm=False,
+            intent_layer="L3",
+            intent_confidence=plan.intent_confidence,
+            intent_slots={"referent": ""},
+            intent_uncertain=True,
         )
 
     @staticmethod

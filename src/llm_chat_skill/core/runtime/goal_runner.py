@@ -477,6 +477,7 @@ async def run_goal_loop(
     last_findings = ""
     read_only_streak = 0
     prior_findings = ""
+    retried_failed = False  # 工具失败后最多自动重规划一次，防打转
 
     for round_no in range(1, max(1, int(max_rounds)) + 1):
         result.rounds = round_no
@@ -558,6 +559,30 @@ async def run_goal_loop(
                 "round": round_no,
                 "tools": [str((t or {}).get("type")) for t in tasks],
                 "reason": "这一轮只是准备好了工具/脚本,还没用它完成任务",
+            })
+
+        # 兜底：有工具失败却宣布完成 → 带着失败信息自动重规划一次，
+        # 而不是把"要不要再试一次"推给用户（2026-12-23 实机探查）。
+        failed_tools = [
+            name for name, r in (results or {}).items()
+            if not getattr(r, "success", True)
+        ]
+        if goal_done and failed_tools and not retried_failed and round_no < max_rounds:
+            goal_done = False
+            retried_failed = True
+            prior_findings = (
+                prior_findings + "\n本轮失败的工具：" + "、".join(failed_tools)
+                + "。请依据失败原因修正参数或换路径，不要直接让用户重试。"
+            ).strip()
+            await _emit(EV_GOAL_CONTINUE, {
+                "round": round_no,
+                "next_round": round_no + 1,
+                "remaining": f"本轮工具失败（{'、'.join(failed_tools)}），自动重规划一次",
+            })
+            result.round_log.append({
+                "round": round_no,
+                "stop": "",
+                "remaining": "工具失败，自动重规划一次",
             })
 
         if goal_done or not tasks:

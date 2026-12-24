@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS session_messages (
     turn_id    TEXT NOT NULL DEFAULT '',
     role       TEXT NOT NULL,
     content    TEXT NOT NULL,
+    images     TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 )
 """
@@ -53,6 +54,12 @@ INDEX_SESS_SUMMARY = (
 ADD_TOOL_TASKS_COLUMN = (
     "ALTER TABLE session_messages "
     "ADD COLUMN tool_tasks TEXT NOT NULL DEFAULT ''"
+)
+
+#: 用户消息附带的图片（JSON 数组：name/path/mime/url），刷新后要能还原缩略图
+ADD_IMAGES_COLUMN = (
+    "ALTER TABLE session_messages "
+    "ADD COLUMN images TEXT NOT NULL DEFAULT ''"
 )
 
 #: 会话列表的标题来源：每个会话 `reset_at_seq` 之后的第一条 user 消息。
@@ -92,6 +99,10 @@ def table_columns(conn: sqlite3.Connection, table: str) -> set:
 
 def add_tool_tasks_column(conn: sqlite3.Connection) -> None:
     conn.execute(ADD_TOOL_TASKS_COLUMN)
+
+
+def add_images_column(conn: sqlite3.Connection) -> None:
+    conn.execute(ADD_IMAGES_COLUMN)
 
 
 def drop_index(conn: sqlite3.Connection, name: str) -> None:
@@ -201,8 +212,8 @@ def insert_message(conn: sqlite3.Connection, values: Sequence[Any]) -> None:
         """
         INSERT INTO session_messages
             (id, session_id, seq, turn_id,
-             role, content, tool_tasks, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             role, content, tool_tasks, images, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         tuple(values),
     )

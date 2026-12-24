@@ -73,6 +73,7 @@ class ShortTermMemory:
         *,
         turn_id: str = "",
         tool_tasks: Optional[List[Dict]] = None,
+        images: Optional[List[Dict]] = None,
     ) -> int:
         """追加一条消息，返回会话内绝对序号 `seq`。
 
@@ -84,6 +85,7 @@ class ShortTermMemory:
             content=content,
             turn_id=turn_id,
             tool_tasks=tool_tasks,
+            images=images,
         )
 
     async def rollup(self, context, *, session_id: str, logger=None) -> None:

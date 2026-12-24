@@ -77,8 +77,11 @@ def ensure_builtin_tools(hub: "ToolHub") -> bool:
     # 这里做的是"把文件原样读出来",两者的失败原因和用法都不一样。
     try:
         from llm_chat_skill.tools.file_read import ReadFileTool
+        from llm_chat_skill.tools.memory_forget import ForgetMemoryTool
 
         _register_if_absent(ReadFileTool())
+        # 长期记忆管理：用户说「忘掉 X」时走这个工具，不再让 agent 去翻文件
+        _register_if_absent(ForgetMemoryTool())
     except Exception as exc:
         ok = False
         downgrade(exc, where='tools/builtin.py')

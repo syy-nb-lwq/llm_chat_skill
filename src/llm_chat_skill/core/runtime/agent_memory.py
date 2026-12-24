@@ -114,6 +114,22 @@ class MemoryPersistenceMixin:
 
         task.add_done_callback(_done)
 
+    async def flush_memory(self, timeout: float = 20.0) -> None:
+        """等本轮启动的记忆写入任务完成（超时只告警，不挡回答）。
+
+        显式「记住」是异步后台任务；不等它，进程退出 / 会话回收时可能
+        丢掉用户刚要求记住的偏好（2026-12-23 实机探查）。
+        """
+        pending = [t for t in getattr(self, "_memory_tasks", ()) if not t.done()]
+        if not pending:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*pending, return_exceptions=True), timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            self.logger.warning("Agent", f"记忆写入未在 {timeout}s 内完成")
+
     # ===== 会话持久化(短期记忆) =====
 
     def _setup_session_persistence(self):
@@ -164,6 +180,7 @@ class MemoryPersistenceMixin:
                         content=msg.content,
                         seq=msg.seq,
                         tool_tasks=msg.tool_tasks,
+                        images=list(msg.images or []) or None,
                     )
                 )
             # 恢复"上一轮的工具计划" —— 重试要用。
@@ -193,12 +210,15 @@ class MemoryPersistenceMixin:
         if self._session_store is None:
             return
         try:
+            from llm_chat_skill.core.runtime.image_payload import normalize_image_meta
+
             seq = self._session_store.append_message(
                 session_id=self.session_id,
                 role=msg.role,
                 content=msg.content,
                 turn_id=self.turn_id,
                 tool_tasks=msg.tool_tasks,
+                images=normalize_image_meta(msg.images) if msg.images else None,
             )
             msg.seq = int(seq)
         except Exception as exc:

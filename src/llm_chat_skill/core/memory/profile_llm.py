@@ -372,12 +372,15 @@ async def extract_with_llm(
 
     payload = _extract_json(raw or "")
     if not payload:
+        logger.warning("ProfileLLM", "画像抽取返回非 JSON，本轮未沉淀")
         return []
 
     facts = validate_facts(
         payload, text, context=context,
         min_confidence=min_confidence, max_facts=max_facts,
     )
+    if not facts:
+        logger.warning("ProfileLLM", "画像抽取候选全部被证据校验丢弃，本轮未沉淀")
 
     # 惰性导入，避免与 memory_writer 循环依赖
     from llm_chat_skill.core.memory.candidate import MemoryCandidate

@@ -57,6 +57,8 @@ class SessionMessage:
     created_at: str = ""
     #: 本轮执行的工具计划。``None`` = 不知道,``[]`` = 那一轮不需要工具。
     tool_tasks: Optional[List[Dict]] = None
+    #: 用户这一轮附带的图片（name/path/mime/url）。恢复对话时要还原缩略图。
+    images: List[Dict] = field(default_factory=list)
 
     def to_dict(self) -> Dict:
         return {
@@ -68,6 +70,7 @@ class SessionMessage:
             "content": self.content,
             "created_at": self.created_at,
             "tool_tasks": self.tool_tasks,
+            "images": list(self.images or []),
         }
 
 
@@ -163,6 +166,43 @@ def _load_tool_tasks(raw: Any) -> Optional[List[Dict]]:
     except (TypeError, ValueError):
         return None
     return data if isinstance(data, list) else None
+
+
+def _dump_images(images: Any) -> str:
+    """用户消息附图 → JSON（只保留展示需要的字段，坏数据丢弃）。"""
+    if not images:
+        return ""
+    clean: List[Dict] = []
+    for img in images:
+        if not isinstance(img, dict):
+            continue
+        item = {
+            "name": str(img.get("name") or ""),
+            "path": str(img.get("path") or ""),
+            "mime": str(img.get("mime") or ""),
+            "url": str(img.get("url") or ""),
+        }
+        if item["name"] or item["path"] or item["url"]:
+            clean.append(item)
+    if not clean:
+        return ""
+    try:
+        return json.dumps(clean, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return ""
+
+
+def _load_images(raw: Any) -> List[Dict]:
+    """落库的 JSON → 附图列表（坏数据当空）。"""
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict)]
 
 
 def _col(row: Any, name: str, default: Any = "") -> Any:
@@ -300,6 +340,13 @@ class SessionMemoryStore:
                 self.logger.warning(
                     "SessionMemory", f"迁移 tool_tasks 列失败: {exc}"
                 )
+        if "images" not in cols:
+            try:
+                sess_repo.add_images_column(conn)
+            except sqlite3.Error as exc:
+                self.logger.warning(
+                    "SessionMemory", f"迁移 images 列失败: {exc}"
+                )
         # 迁移：本地单用户化，从历史库移除 user_id / tenant_id 列
         self._migrate_drop_user_columns(conn)
         conn.commit()
@@ -419,6 +466,7 @@ class SessionMemoryStore:
         content: str,
         turn_id: str = "",
         tool_tasks: Optional[List[Dict]] = None,
+        images: Optional[List[Dict]] = None,
     ) -> int:
         """追加一条消息,返回分配的 ``seq``(会话内绝对序号)。
 
@@ -426,6 +474,7 @@ class SessionMemoryStore:
 
         ``tool_tasks`` 是本轮执行的工具计划,随消息一起落库 —— 会话恢复后
         才能知道"上一轮调了哪些工具"(重试要用)。
+        ``images`` 是用户这一轮附带的图片元数据 —— 恢复历史对话时要还原缩略图。
         """
         conn = self._connect()
         try:
@@ -439,7 +488,8 @@ class SessionMemoryStore:
             msg_id = _new_id()
             sess_repo.insert_message(conn, (
                 msg_id, session_id, seq, turn_id,
-                role, content or "", _dump_tool_tasks(tool_tasks), _now(),
+                role, content or "", _dump_tool_tasks(tool_tasks),
+                _dump_images(images), _now(),
             ))
             sess_repo.update_message_count(conn, session_id, seq, _now())
             conn.commit()
@@ -471,6 +521,7 @@ class SessionMemoryStore:
                     content=r["content"],
                     created_at=r["created_at"],
                     tool_tasks=_load_tool_tasks(_col(r, "tool_tasks")),
+                    images=_load_images(_col(r, "images")),
                 )
                 for r in rows
             ]
@@ -496,6 +547,7 @@ class SessionMemoryStore:
                     content=r["content"],
                     created_at=r["created_at"],
                     tool_tasks=_load_tool_tasks(_col(r, "tool_tasks")),
+                    images=_load_images(_col(r, "images")),
                 )
                 for r in reversed(rows)
             ]

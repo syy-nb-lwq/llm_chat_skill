@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 
 from llm_chat_skill.core.runtime.context import Context
@@ -206,6 +207,39 @@ VERIFY_CONSTRAINT_BLOCK = """## 【本轮硬约束】用户在做状态断言，
 `read_text_file` / `read_file`），参数指向这件事应该落在的那个目录。
 核实完再回答；如果和用户说的不一致，回答里要如实指出，并给出你看到的证据。
 """
+
+
+#: 指代不明 / 动作含糊的说法（"帮我处理一下那个"）
+_VAGUE_REFERENT_RE = re.compile(
+    r"(那个|这个|那些|这些|它|弄一下|处理一下|搞一下|办一下|整一下)"
+)
+#: 有了这些明确对象就不算"指代不明"
+_CONCRETE_OBJECT_RE = re.compile(
+    r"(\.[A-Za-z0-9]{1,8}\b|文件|表格|脚本|代码|天气|邮件|图片|视频|报告|数据|"
+    r"CSV|Excel|PDF|README|Python|JSON|日志)",
+    re.IGNORECASE,
+)
+
+
+def needs_referent_clarification(user_input: str, plan: Optional[PlanResult]) -> bool:
+    """L2 已给出动作，但指代不明 → 必须先进 L3 澄清。
+
+    **为什么放在 L2 之后而不是改 L1**：L1 基线明确写着「口语化、对象指代不明
+    都不等于意图不明，宁可 task 也不要 clarify」，所以「帮我处理一下那个」
+    被判 task（低置信）→ 升级 L2 → L2 凭猜测补出动作。不碰 L1 分类基线，
+    只在「低置信 + 指代模糊 + 无明确对象」这个组合上拦一道。
+
+    2026-12-24 修正：原先只拦**写类**工具，结果只读路径仍会先凭猜测跑
+    3 次只读工具才澄清（读错文件同样是猜）——现在**只要有工具计划就拦**。
+    """
+    if plan is None or not plan.intent_uncertain:
+        return False
+    text = (user_input or "").strip()
+    if not _VAGUE_REFERENT_RE.search(text):
+        return False
+    if _CONCRETE_OBJECT_RE.search(text):
+        return False
+    return bool(plan.tool_tasks)
 
 
 def recent_turns(context: Optional[Context], limit: int = 2) -> List[Dict[str, str]]:

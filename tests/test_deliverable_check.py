@@ -155,6 +155,54 @@ def test_file_before_session_start_is_stale(ws):
     assert out.stale == ["上周.mp4"]
 
 
+def test_absolute_windows_path_in_answer_does_not_crash(ws):
+    """回答里带绝对路径（盘符 `D:`）时不能崩在 glob 模式上。
+
+    实机（2026-12-21）：`write_file` 失败后回答引用了
+    `D:\\llm_chat_workspace\\zz_probe_fix\\sub\\a.txt`，`_resolve` 拿第一段
+    `D:` 拼成 glob → `Path.rglob("D:*")` 抛
+    `NotImplementedError: Non-relative patterns are unsupported`
+    （Python 3.13 里它不是 OSError/ValueError），一路炸穿出口闸门，
+    整轮没有 message_final。
+    """
+    token = r"D:\llm_chat_workspace\zz_probe_fix\sub\a.txt"
+    ans = f"写入失败：`{token}` 没有生成"
+    out = check_answer(ans, workspace_root=ws, session_artifacts=[])
+    assert token in out.missing
+
+
+def test_bare_filename_found_in_subdir_is_not_missing(ws):
+    """裸文件名在子目录里存在时，不能报"并未生成"。
+
+    实机（2026-12-22）：文件在 `workspace/local_agent/使用说明.md`，
+    回答里写 `` `使用说明.md` `` —— 原来只查 `workspace_root/使用说明.md`
+    和进程 cwd，判成 missing，模型下一轮还复述「依然不存在」。
+    """
+    import time
+
+    sub = ws / "local_agent"
+    sub.mkdir()
+    (sub / "使用说明.md").write_text("说明", encoding="utf-8")
+
+    ans = "用法都写在这份文档里：`使用说明.md`"
+    out = check_answer(
+        ans,
+        workspace_root=ws,
+        session_artifacts=[],
+        session_start=time.time() - 3600,
+    )
+    assert "使用说明.md" not in out.missing
+    assert not out.stale
+    assert out.annotated == ans
+
+
+def test_bare_filename_really_absent_is_still_flagged(ws):
+    """真不存在的裸文件名仍要报缺失 —— 别把这闸门改松了。"""
+    ans = "说明在 `根本没有这个.md` 里"
+    out = check_answer(ans, workspace_root=ws, session_artifacts=[])
+    assert "根本没有这个.md" in out.missing
+
+
 # ===== 接线：事实块进 prompt，出口闸门挂在回答上 =====
 
 

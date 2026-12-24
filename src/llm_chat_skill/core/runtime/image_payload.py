@@ -27,11 +27,38 @@ import base64
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from llm_chat_skill.infra.paths import MEMORY_DIR
+
 #: 单轮最多带几张图。再多基本是"我在发图集"，不是"我在问一件事"
 MAX_IMAGES_PER_TURN = 4
 
 #: 单张图进模型前的字节上限（读文件时拦）
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+#: 用户只发图片、没写文字时替代的默认提问。
+#: 不能留空串 —— L0 结构守卫对「空输入」直接定案 clarify，
+#: 结果 agent 拿着一张图被问「你想怎么把图给我」（2026-12-24 实机）。
+IMAGE_ONLY_PROMPT = "我发来了一张图片，请查看图片内容并回应（图片里有文字请识别出来）。"
+
+
+def usable_images(images: Optional[Sequence[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """过滤出真正能读进模型的图片（路径存在、非空、未超上限）。"""
+    out: List[Dict[str, Any]] = []
+    for image in list(images or [])[:MAX_IMAGES_PER_TURN]:
+        path = str((image or {}).get("path") or "")
+        if not path:
+            continue
+        try:
+            p = Path(path)
+            if not p.is_file():
+                continue
+            size = p.stat().st_size
+        except OSError:
+            continue
+        if size <= 0 or size > MAX_IMAGE_BYTES:
+            continue
+        out.append(image)
+    return out
 
 #: 扩展名 → mime
 MIME_BY_SUFFIX: Dict[str, str] = {
@@ -66,6 +93,21 @@ def load_image_data_url(path: str, *, max_bytes: int = MAX_IMAGE_BYTES) -> Optio
     return f"data:{mime_for(path)};base64,{base64.b64encode(data).decode('ascii')}"
 
 
+def resolve_input_text(
+    user_input: str, images: Optional[Sequence[Dict[str, Any]]]
+) -> str:
+    """空文字 + 有可用图片 → 补默认提问；其余情况原样返回。
+
+    只发图不写字时，空串会被 L0 结构守卫判成「空输入 → 澄清」，
+    模型反而回「没收到图片」。所以「有没有可用图片」要在这里先判掉。
+    """
+    if (user_input or "").strip():
+        return user_input
+    if usable_images(images):
+        return IMAGE_ONLY_PROMPT
+    return user_input or ""
+
+
 def build_content_parts(
     text: str,
     images: Optional[Sequence[Dict[str, Any]]] = None,
@@ -90,6 +132,34 @@ def build_content_parts(
             continue
         parts.append({"type": "image_url", "image_url": {"url": url}})
     return parts
+
+
+def normalize_image_meta(
+    images: Optional[Sequence[Dict[str, Any]]],
+) -> List[Dict[str, str]]:
+    """附图元数据 → 可落库、可还原缩略图的最小字段集。
+
+    前端发来的图片只有 path 时，按上传区位置反推预览地址 `/api/uploads/...`，
+    否则刷新会话后 `<img src>` 是空的。
+    """
+    out: List[Dict[str, str]] = []
+    for image in images or []:
+        if not isinstance(image, dict):
+            continue
+        path = str(image.get("path") or "")
+        url = str(image.get("url") or "")
+        if not url and path:
+            try:
+                rel = Path(path).resolve().relative_to((MEMORY_DIR / "uploads").resolve())
+            except (OSError, ValueError):
+                rel = None
+            if rel is not None and len(rel.parts) == 2:
+                url = f"/api/uploads/{rel.parts[0]}/{rel.parts[1]}"
+        name = str(image.get("name") or (Path(path).name if path else ""))
+        mime = str(image.get("mime") or (mime_for(path) if path else ""))
+        if name or path or url:
+            out.append({"name": name, "path": path, "mime": mime, "url": url})
+    return out
 
 
 def images_placeholder(images: Optional[Sequence[Dict[str, Any]]]) -> str:

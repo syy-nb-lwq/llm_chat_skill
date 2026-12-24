@@ -66,6 +66,7 @@
         :connected="isConnected"
         :messages="messages"
         :busy="busy"
+        :activity="activity"
         :session-id="activeSessionId"
         @send="onSend"
         @new-session="createSession"
@@ -123,6 +124,17 @@ export default {
     busy() {
       return this.turnInFlight || this.pendingIndex >= 0
     },
+    /**
+     * 聊天区里显示的「这一轮 agent 做了什么」。
+     *
+     * 进行中取 currentTurn；刚收尾时 endTurn 会把它挪进 turns[0]，
+     * 这里接着用 turns[0] 的步骤 —— 否则回答一结束，进度卡片就凭空消失。
+     * 切会话 / 开新对话会清掉 turns，所以不会把上一轮的步骤带到别的会话里。
+     */
+    activity() {
+      if (this.currentTurn) return this.currentTurn.steps
+      return this.turns.length ? this.turns[0].steps : []
+    },
   },
   mounted() {
     this.initWebSocket()
@@ -168,7 +180,11 @@ export default {
         const data = await sessionApi.messages(session.session_id)
         const restored = (data.messages || [])
           .filter((m) => m.role === 'user' || m.role === 'assistant')
-          .map((m) => ({ role: m.role, content: m.content || '' }))
+          .map((m) => ({
+            role: m.role,
+            content: m.content || '',
+            images: m.images || [],
+          }))
         // 只有当当前没有正在进行的对话时才覆盖 ——
         // 否则可能在“刚发出一条消息”和“历史返回”之间打架
         if (restored.length > 0 && this.messages.length === 0) {

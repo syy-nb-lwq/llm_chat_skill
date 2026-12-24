@@ -1,246 +1,256 @@
-# 架构设计
+# 架构设计（当前实现）
 
-本文档描述当前仓库的实际架构，而不是历史设计草案。
+> **事实源**：本文档描述 2026-12-23 仓库代码中的实际架构，以 `src/llm_chat_skill/` 为准。
+> `docs/` 下的编号文档是方案、详细设计与历史评审快照；当两者冲突时，以本文档与代码为准。
+> 文档分工：`docs/2x-*-方案.md` 讲「为什么这么分层、分几期」，
+> `docs/2x-*-详细设计.md` 讲「照着能直接写代码」，本文档只讲「现在系统是什么样」。
+> 架构重整（平铺脚本 → src 单包）的来龙去脉见 `docs/37-架构重整-2026-12.md`。
 
-> 代码已包根化到 `src/llm_chat_skill/`（见 `docs/37-架构重整-2026-12.md`）：
-> 后端六个子包 `api/ core/ agents/ tools/ skills/ infra/`、启动入口 `launch.py`、
-> 包入口 `__main__.py`（`python -m llm_chat_skill`）都在包内；下文路径均相对仓库根。
+## 1. 系统定位与边界
 
-## 1. 总览
+一个**本地单用户中文助手 + 自演化技能系统**：以 `Skill` 为中心，由三个业务 Agent 完成
+「意图识别与规划 → 工具/DAG 执行 → 结果整合与回答」，并通过用户纠正信号持续沉淀技能与记忆。
 
-系统按四层组织：
+| 维度 | 当前事实 |
+|---|---|
+| 唯一用户界面 | Vue 3 前端（`frontend/`，Vite 端口 8888），经 HTTP `/api/*` + WebSocket `/pubsub` 接入 |
+| 同步适配入口 | `Agent.chat()`，供脚本与测试复用同一条异步主链路；**不再有 Streamlit / CLI 目录**（`ui/` 仅余空缓存） |
+| 身份与鉴权 | 本地单用户：无登录、无令牌、无 `user_id`；管理接口 `require_auth` 为 no-op；WS 握手与 CORS 共用 Origin 白名单 |
+| 数据目录 | 仓库根 `memory/`（不放在 Python 包内），由 `infra/paths.py` 统一锚定；支持 `LLM_CHAT_SKILL_DATA_DIR` 覆盖 |
+| 打包与运行 | `pyproject.toml` 声明 setuptools src layout；`python -m llm_chat_skill` 启动，或 `PYTHONPATH=src` 免安装 |
 
-1. 接入层
-   - FastAPI REST
-   - WebSocket / PubSub
-   - Streamlit / CLI 适配入口
-2. 编排层
-   - `Agent`
-   - `ManagerAgent`
-   - `LearningAgent`
-   - `OrchestratorAgent`
-3. 能力层
-   - `skills/`
-   - `tools/`
-4. 基础设施层
-   - 配置
-   - LLM Provider
-   - 日志
-   - Memory / Critic / Reflect
+**有意保留的维度**：剥离的只是「用户」维度，多智能体维度仍在 — `agent_id`、
+工具归属 `owner_agent_id`、按 `session_id` 的执行目录隔离与工作区写路径守卫。
 
-## 2. 运行主链路
+## 2. 分层与依赖规则
 
-一次典型请求的执行路径：
+代码位于单包 `src/llm_chat_skill/`，按依赖方向分为五层（箭头表示「可以依赖」）：
 
 ```text
-Frontend / CLI / Streamlit
-  -> src/llm_chat_skill/api/websocket.py or direct Agent.chat()
-  -> src/llm_chat_skill/core/runtime/agent.py
-  -> src/llm_chat_skill/agents/manager.py
-  -> src/llm_chat_skill/agents/learning.py
-  -> src/llm_chat_skill/agents/orchestrator.py
-  -> output
+                    ┌─────────────────────────────────────────┐
+   浏览器 (Vue 3) ──▶│ api/       接入层：REST 路由 / WS / 中间件 │
+                    └──────────────────┬──────────────────────┘
+                                       ▼
+                    ┌─────────────────────────────────────────┐
+                    │ agents/ + core/runtime/   编排层         │
+                    │ Agent 主链 / Manager / Learning /        │
+                    │ Orchestrator / 目标循环 / 委派 / 会话     │
+                    └──────┬───────────────────────┬──────────┘
+                           ▼                       ▼
+        ┌──────────────────────────────┐  ┌──────────────────────────┐
+        │ skills/ + tools/   能力层     │  │ core/   领域支撑          │
+        │ 技能模型与存储 / ToolHub /    │  │ memory/ intents/ skills/ │
+        │ 20 个内置工具 / 工具源         │  │ policy/ subagents/       │
+        └──────────────┬───────────────┘  └────────────┬─────────────┘
+                       └──────────────┬────────────────┘
+                                      ▼
+                    ┌─────────────────────────────────────────┐
+                    │ infra/     基础设施：配置 / Provider /    │
+                    │ 日志 / 路径 / SQLite 连接池与 repos / 错误 │
+                    └─────────────────────────────────────────┘
 ```
 
-### 2.1 Web 入口
+由 `scripts/check_import_boundaries.py` 与 `.import_boundary_baseline.json` 强制的规则：
 
-- 前端通过 `frontend/src/websocket.js` 与 `/pubsub` 建立连接
-- `clientId`（服务端称 `conn_id`）保存在浏览器 `localStorage`，**只用于 topic 路由**，
-  不再作为会话键，也不代表身份
-- 后端在 `src/llm_chat_skill/api/websocket.py` 分发：
-  - `init/{conn_id}` → 服务端签发身份（`session_id` / `client_id`）
-  - `chat/{conn_id}` → 直接放行
-  - `reset/{conn_id}` → 直接放行
-  - `ping/{conn_id}` → 心跳
+```text
+infra  ✗→ api / core / agents / tools / skills     （基础设施只能被依赖）
+core   ✗→ api                                      （core 不知道 HTTP 层）
+agents ✗→ api
+tools  ✗→ api / agents
+skills ✗→ api / agents
+任意模块之间不得出现循环依赖团（含函数内延迟 import）
+```
 
-### 2.2 会话层
+当前基线：`banned_edges / module_cycles / all_cycles` **全部为 0**。
+这条线是 2026-12 架构重整用五期换来的：循环靠「内置工具 bootstrap 登记」、
+「`downgrade` 下沉 `infra/errors.py`」、「抽出纯叶子模块」三个结构性改动清零，
+不是靠基线放行。
 
-- `src/llm_chat_skill/core/runtime/session.py` 按**服务端签发的 `client_id`** 持有 `Session`；
-  额外维护 `session_id → Session`，**同会话的重连复用同一个 `Session`/`Agent`**
-  （否则新旧两个 Agent 会同时写会话库、各自维护摘要基线）
-- `SessionManager.issue_identity()` 维护 `conn_id → client_id` 绑定，
-  `resolve_identity()` 按绑定放行（本地单用户，无令牌校验）
-- 每个 `Session` 内含一个 `Agent`（带签发的 `session_id`）
-- **每个 `Session` 有一条工作队列 + 一个 worker**：`chat` / `reset` / `feedback`
-  都投递到队列里串行执行。`Agent.handle()` 依赖 `identity` / `execution_id` /
-  `context` 等可变实例状态，两轮交叉会串台
-- **dispatcher 只投递、不执行**：它是所有连接共用的一条回调，在它里面
-  `await` 一整轮会把其他人的 `ping` / `init` 一起卡住（`ping` 走快通道）
-- 一个 `Session` 可能被多条连接引用，`gc` / `destroy` **只摘除引用**，
-  最后一个引用消失时才 dispose（并取消 worker）
-- 支持 TTL GC（会话过期时同步清理身份绑定）
-- dispose 回调现在支持异步 await
+> 旧的「四层：接入 / 编排 / 能力 / 基础设施」说法没有把 `core/` 的领域支撑与 `infra/`
+> 分开，也没有表达依赖方向；上面五层图是现行口径。
+>
+> 可视图：`docs/41-架构图.svg`（五层依赖 + 一轮对话主链路 + `memory/` 数据落点）。
 
-### 2.3 Agent 层
+## 3. 运行主链路
 
-`src/llm_chat_skill/core/runtime/agent.py` 是统一入口：
+### 3.1 启动与关闭
 
-- `handle()`：异步主入口
-- `chat()`：同步适配入口，供 `CLI` / `Streamlit` 使用（复用同一个事件循环，避免工具的 HTTP 连接池跨 loop 失效）
+入口 `src/llm_chat_skill/launch.py`（`python -m llm_chat_skill`）启动 uvicorn 跑 `api/app.py:app`；
+`api/app.py` 是应用工厂，只做路由注册与中间件，生命周期通过 `_lifespan` 委托给 `api/lifecycle.py`（组合根）。
 
-内部聚合：
+启动阶段（`lifecycle.startup`）：
 
-- `ManagerAgent`
-- `LearningAgent`
-- `OrchestratorAgent`
-- `DAGExecutor`
-- `SkillTrainer`
-- `ExecutionCritic`
+1. `config.validate()` fail-fast（本地 provider 不要求云 key）
+2. `init_providers_from_config()` 初始化 LLM Provider
+3. 启动 Session TTL GC task（每 60s 一次）
+4. 注册 ToolHub 的 `builtin` Python 源 + 可选的 MCP 源 → `connect_all()` → `restore_published()` 恢复 agent 自造工具
+5. 按 `self_evolution_enabled` 决定是否启动 `SelfReflectLoop`
+6. 初始化长期记忆的 embedding（未配 `EMBEDDING_PROVIDER` 时明确降级为 FTS-only）
 
-### 2.4 执行标识
+`api/app.py` 的 `_lifespan` 另外调用 `websocket.register_handlers()`（幂等，只注册一次
+`ALL_TOPICS` 订阅）。关闭阶段停止 GC、ReflectLoop，并 `ToolHub.disconnect_all()`。
 
-每次 `handle()` 在入口创建 `IdentityContext`（`src/llm_chat_skill/core/runtime/identity.py`），生成唯一的
-`execution_id` 与 `turn_id`，并沿着 `ExecutionContext` 传到 `MemoryStore` 落盘，
-保证同一 session 的多轮执行不会互相覆盖记录。`trace_id` 与 `execution_id` 同值。
+### 3.2 一轮对话
 
-## 3. 三个 Agent 的职责
+```text
+Vue 前端 (frontend/src/websocket.js)
+  │ WS topic: init/<conn_id> · chat/<conn_id> · reset/<conn_id>
+  │           feedback/<conn_id> · ping/<conn_id>
+  ▼
+api/websocket.py::dispatcher        ← 只投递，不 await 整轮（ping 走快通道）
+  │ DeltaCoalescer 合并流式增量（320 字 / 0.12s）
+  ▼
+core/runtime/session.py::Session.submit()   ← 每 Session 单队列 + 单 worker，串行执行
+  ▼
+core/runtime/agent.py::Agent.handle()       ← 52 行骨架，跨 stage 状态在 TurnContext
+  ├─ _begin_turn      身份 / ExecContext / 工作记忆 / 画像 / 能力清单 / trace / 纠正检测
+  ├─ _plan_turn       ManagerAgent：L0 守卫 → L1 闭集判别 → L2 规划 / L3 澄清
+  ├─ 分流              CLARIFY → 澄清；快捷意图（闲聊 / 教导 / 重试 / 确认）→ 直接回答
+  ├─ _execute_goal_loop  run_goal_loop：目标循环 + DAG 工具执行 + 重规划 + 收敛判定
+  ├─ _synthesize      OrchestratorAgent 流式回答（ToolCallFilter 过滤幻觉标记）
+  ├─ _persist_turn    短期记忆落库 + 后台挂 critic / 技能收割 / 工具自修复（不 await）
+  └─ _end_turn        还原 ExecContext、drain 事件、收 trace、工作记忆收尾（失败取证落盘）
+```
 
-### 3.1 ManagerAgent
+`Agent` 由四个 mixin 组合，主文件保持编排骨架：
 
-位置：`src/llm_chat_skill/agents/manager.py`
+| 模块 | 承担 |
+|---|---|
+| `core/runtime/agent.py` | 构造、`handle()`、`chat()` 同步适配、事件 emitter、后台任务管理 |
+| `core/runtime/agent_turn.py` | `TurnPipelineMixin`：规划、目标循环、回答合成 |
+| `core/runtime/agent_intents.py` | `QuickIntentMixin`：快捷意图分流 |
+| `core/runtime/agent_memory.py` | `MemoryPersistenceMixin`：画像写入、短期记忆落库 |
+| `core/runtime/agent_feedback.py` | `FeedbackMixin`：显式/隐式纠正与重评 |
 
-职责：
+**执行标识**：每次 `handle()` 创建 `IdentityContext`（`core/runtime/identity.py`）生成唯一
+`execution_id` 与 `turn_id`，`trace_id == execution_id`；`ExecContext`（contextvar）传递
+`session_id / execution_id / agent_id` 给工具层决定隔离目录，`TurnContext` 承载单轮跨 stage 状态，
+轮末随工作记忆一起释放。
 
-- 分层意图识别：L0 结构化规则（无 LLM）→ L1 闭集判别 → L2 LLM 规划 → L3 澄清
-  （四层架构的设计见 `docs/12-意图分层识别方案.md`）
-- 当前实现：L0 结构化规则（`src/llm_chat_skill/core/intents/intent_detector.py`，只"证明强意图"）
-  → L1 闭集判别（`src/llm_chat_skill/core/intents/llm_judge.py`，一次 LLM 调用，6 标签 + 置信度）
-  → L2 LLM 规划（只规划，不再输出意图）
-  → L3 澄清（`src/llm_chat_skill/core/intents/clarifier.py`，意图不明时问一句 + 候选项）
-- 选择技能
-- 生成工具任务
+### 3.3 会话与 WebSocket 协议
 
-输入：
+- `conn_id` 是客户端自带的 topic 路由句柄（`localStorage['skill_agent_client_id']`），**不是身份**；
+- `init` 时服务端签发 `client_id` / `session_id`；`session_id` 存
+  `localStorage['skill_agent_session']`，重连带回以恢复会话内容；
+- `SessionManager` 维护 `conn_id → client_id` 与 `session_id → Session`：同会话重连复用同一个
+  `Session` / `Agent`，否则新旧两个 Agent 会同时写会话库、各自维护摘要基线；
+- `chat` / `reset` / `feedback` 都投递到 `Session` 的单队列里串行执行（`Agent.handle()` 依赖
+  可变实例状态，两轮交叉会串台）；一个 `Session` 可被多条连接引用，GC 只摘引用，最后一个
+  引用消失才 dispose；
+- 事件名唯一真相：`core/runtime/events.py` → `scripts/gen_events_js.py` 生成
+  `frontend/src/events.js`；25 个 `STREAM_EVENTS` 推前端，11 个 `AUDIT_EVENTS` 只落
+  `memory/audit/`；`tests/test_event_contract.py` 与 `--check` 守住四道契约；
+- WS 握手与 CORS 共用 `api/middleware/origin_guard.py` 白名单（默认含前端 8888 端口）；
+  服务端事件推送是请求/响应式，`PUSH_TIMEOUT=10s` 兜底客户端不回 ACK 的情况。
 
-- 用户输入
-- `Context`
-- 历史 hints / memory
+## 4. 编排层
 
-输出：
+### 4.1 三个业务 Agent
 
-- `PlanResult`
+| Agent | 位置 | 职责 |
+|---|---|---|
+| `ManagerAgent` | `agents/manager.py` | 分层意图识别、技能选择、工具任务规划；输出 `PlanResult` |
+| `LearningAgent` | `agents/learning.py` | 按 `core/runtime/dag.py::DAGExecutor` 调度工具任务；重试、超时、依赖、变量替换（`${user_input.x}` / `${task.data.x}` / fallback） |
+| `OrchestratorAgent` | `agents/orchestrator.py` | 整合工具结果、结合技能方法论与画像生成流式回答、注入近期上下文 |
+| `SkillTrainer` | `agents/skill_trainer.py` | 把用户显式教学沉淀为技能版本 |
 
-### 3.2 LearningAgent
+`ManagerAgent` 已按职责拆出 `agents/prompts.py`（提示词与 schema）、`agents/intents.py`（判别编排）、
+`agents/manager_types.py`（数据类型）、`manager_planning.py` / `manager_memory.py` / `manager_shared.py`（mixin 与共享状态）。
 
-位置：`src/llm_chat_skill/agents/learning.py`
+### 4.2 意图四层
 
-职责：
+```text
+L0 结构守卫 (core/intents/intent_detector.py)  纯规则，0 LLM，只证明强意图
+   ↓ 未定案
+L1 闭集判别 (core/intents/llm_judge.py)       一次 LLM 调用，6 标签 + 置信度
+   ↓ 低置信 / 缺关键信息
+L2 LLM 规划 (agents/manager_planning.py)      只规划「怎么做」，不再输出意图
+   ↓ 意图不明
+L3 澄清     (core/intents/clarifier.py)       问一句 + 候选项，连续澄清上限 1 轮
+```
 
-- 调用工具
-- 按 DAG 调度任务
-- 处理重试、超时、依赖、变量替换
+意图与规划解耦：意图错了不污染规划，规划错了不回写意图，两者可分别评估。
+实测规则+LLM 94.7% vs 只有 LLM 97.7%，因此规则退到「结构守卫」，由 `tests/test_intent_architecture.py` 守着不回潮。
+L1 可用 `INTENT_MODEL` 指向更快模型，避免每轮多一次主模型往返。
 
-关键能力：
+### 4.3 目标循环、收敛与预算
 
-- `${user_input.xxx}`
-- `${task.data.xxx}`
-- fallback / retry / timeout
+一轮对话不是一问一答：`core/runtime/goal_runner.py::run_goal_loop` 在一轮规划做不完时，
+带着已知结果继续规划/执行，直到收敛。术语与闸门（详见 `docs/28-轮次与预算重设计详细设计.md`）：
 
-### 3.3 OrchestratorAgent
+- `turn / attempt / cycle / step` 四层拆分：「轮」是观测单位，**`goal_max_steps`（默认 120）才是主预算**；
+  `goal_max_cycles`（默认 8）与 `goal_time_budget_s`（默认 300s）是熔断，不是预算；
+- 收敛由**验收断言**决定（`core/runtime/convergence.py::run_checks` / `all_required_passed`），
+  三层判定：L1 断言 / L2 进展（`no_progress_k`）/ L3 策略（默认规则，LLM 自评关闭以省一次调用）；
+  预算续借 `auto_grant_steps` 默认 0（如实报告，不擅自烧钱）；
+- `core/runtime/step_ledger.py` 记账 LLM 与工具步数，`deliverable_check.py` 校验回答里声称的交付物是否真落盘，
+  `budget_tree.py` 让父节点用量包含全部后代。
 
-位置：`src/llm_chat_skill/agents/orchestrator.py`
+### 4.4 子智能体与分层委派
 
-职责：
+工具 `run_subagents` / `subagent_status` / `resume_subagents` 把互不依赖的子目标派出去并行做。
+`core/subagents/agentkit/` 是契约层与部分接线的装配组件（接线表见其 `__init__.py`，由
+`test_declared_wiring_matches_reality` 守着）：主链直接引用 `roles` / `sources` / `runtime`，
+`context` / `memory` / `store` 间接使用，`identity` / `brief` / `blackboard` / `messaging` 由 `runtime` 编排。
 
-- 整合工具结果
-- 结合技能方法论组织答案
-- 输出流式响应
-- 注入近期对话上下文
+- **谁能派活**：`planner / hybrid / worker` 三分类 + `delegate` 硬授权（worker 工具表里没有 `run_subagents`），
+  由 `core/runtime/delegation.py::assess()` 打分 + 五条硬否决双向判定「该不该拆」；
+- **预算与规模**：委派树深度 `subagent_max_depth=3`、总节点 `subagent_max_tree_nodes=12`、
+  并发 3、单超时 90s、预算树默认开；关掉 `subagent_delegate_enabled` 可一行回退到两层；
+- **跨轮持久化与返工**：编排批次落 `memory/orchestration.db`（`agentkit/store.py` +
+  `infra/db/repos/orchestration.py`），可续跑，验收不过换 `attempt_id` 有界返工。
 
-## 4. 技能层
+设计见 `docs/25`、`docs/27`、`docs/28`、`docs/29`，任务清单见 `docs/26`、`docs/30`。
 
-位置：`src/llm_chat_skill/skills/`
+## 5. 能力层
 
-核心对象：
+### 5.1 技能系统
 
-- `Skill`
-- `SkillStep`
-- `SkillLoader`
-- `SkillRegistry`
-- `SkillStore`
+位置：`src/llm_chat_skill/skills/`（模型/加载/注册/存储/校验）+ `core/skills/`（质量台账/收割/补丁维护）。
 
-当前实现特点：
+- 技能从 YAML / MD 加载；版本不可变、同名多版本并存（`name@version.yaml`）；`active` 指针显式激活，
+  `match()` 只返回 active 版本；支持按名称与按版本删除；
+- 更新采用「生成新版本 + 切 active」：写新版本并标 `active: true`，旧版本标 `active: false` 且内容保留，可回滚；
+- 发布前跑回归样例（`core/runtime/result_validator.py`），自动发布还需写审计记录；
+- `core/skills/skill_quality.py` 合账验收样例通过率与线上被纠正情况，低通过率技能自动降级（不再被 planner 选中），
+  数据变好自动恢复；
+- `core/skills/skill_harvest.py` 在成功的多步任务后记能力档案，够格才产出**技能草稿**，必须人批准才生效。
 
-- 技能可从 YAML / MD 加载
-- 支持名称级删除
-- 支持版本级删除
-- 支持审批补丁后持久化更新字段
-- 更新采用「生成新版本 + 切 active」策略：写 `<name>@<new_version>.yaml` 并标记
-  `active: true`，旧版本文件标记 `active: false` 且内容保留，可随时回滚
+### 5.2 工具层与 ToolHub
 
-## 5. 工具层
+`tools/hub.py::ToolHub` 统一注册 Python 工具与外部工具源（`tools/sources/` 下 `python_source.py`、`mcp_source.py`），
+提供统一调用、参数校验（`tools/validation.py`：必填/未知/类型/enum，未知参数给近似候选）与资源关闭。
+每个源维护状态机：`registered → connecting → connected / connect_failed / disconnected`，
+由 `GET /api/health` 暴露，单源失败不影响启动与其它源。
 
-位置：`src/llm_chat_skill/tools/`
+默认注册的 **20 个内置工具**（`tools/builtin.py`，按名字幂等）：
 
-当前内置工具：
+| 类别 | 工具 |
+|---|---|
+| 联网 | `weather_query`、`web_search`、`web_fetch` |
+| 文件与文档 | `read_file`、`read_document`、`locate_document` |
+| 代码与脚本（受 `CODE_EXEC_ENABLED`） | `python_exec`、`write_script`、`list_scripts` |
+| 元工具 / 自增长 | `create_tool`、`list_created_tools`、`report_capability_gap`、`repair_tool`、`tool_health` |
+| 产物与视频 | `publish_artifact`、`video_probe`、`video_concat` |
+| 子智能体（受 `SUBAGENTS_ENABLED`） | `run_subagents`、`subagent_status`、`resume_subagents` |
 
-- `weather_query`
-- `web_search`
+此外还可接入 MCP 工具源（`MCP_SERVERS`）与 agent 自己发布的声明式/脚本工具（重启后由 `restore_published` 恢复）。
+规划器的工具枚举从 `ToolHub` 动态生成，新工具可被选中。
 
-### 5.1 ToolHub
+**安全边界**：`python_exec` 用子进程隔离（独立 cwd、`-I`、env 白名单拿不到 API key、超时、AST 黑名单）；
+**子进程隔离是崩溃隔离，不是安全边界** — 对外开放前必须关掉 `CODE_EXEC_ENABLED` 或换成容器隔离。
+MCP 服务器是第三方进程，只应由管理员配置。
 
-位置：`src/llm_chat_skill/tools/hub.py`
+## 6. 记忆三层
 
-职责：
-
-- 统一注册 Python 工具与外部来源工具
-- 提供统一调用接口
-- 负责工具关闭与资源释放
-
-### 5.2 weather_query
-
-位置：`src/llm_chat_skill/tools/weather.py`
-
-- 使用 `httpx.AsyncClient`
-- 通过 `aclose()` 释放共享客户端
-
-### 5.3 web_search
-
-位置：`src/llm_chat_skill/tools/search.py`
-
-- 已改为真正异步实现
-- 当前后端为：
-  - SearXNG
-  - Wikipedia
-
-## 6. 自演化与记忆
-
-相关位置：
-
-- `src/llm_chat_skill/core/memory/memory.py`
-- `src/llm_chat_skill/core/runtime/critic.py`
-- `src/llm_chat_skill/core/runtime/reflect.py`
-- `frontend/src/components/PatchReview.vue`
-- `frontend/src/components/EvolutionDashboard.vue`
-
-当前能力：
-
-- 记录 success / failure
-- 生成待审 patch
-- 审批 patch 后生成新的技能版本并切 active，旧版本保留
-- 前端进化面板调用真实后端接口，而不是本地假数据
-
-相关 API：
-
-- `GET /api/features`
-- `POST /api/features/self-evolution`
-- `GET /api/patches`
-- `POST /api/patches/{id}/approve`
-- `POST /api/patches/{id}/reject`
-- `GET /api/memory/stats`
-- `GET /api/reflections`
-- `POST /api/reflections/request`
-
-## 6.1 记忆三层：工作 / 短期 / 长期
-
-记忆按**"它回答什么问题"**分三层，不按存储时效性分。三层的唯一入口在
-`src/llm_chat_skill/core/memory/memorykit/`：主链只认这三张脸，不直接摸底层 store。
+记忆按「它回答什么问题」分三层，不按存储时效性分。主链只认 `core/memory/memorykit/`
+的三个门面，不直接摸底层 store。
 
 | 层 | 回答的问题 | 生命周期 | 载体 | 唯一入口 |
 |---|---|---|---|---|
 | **工作记忆** | 这一轮做到哪了？ | 单轮，轮末即弃 | 进程内对象（不落库） | `memorykit/working.py` |
 | **短期记忆** | 这次会话说过什么？ | 会话，跨重启 | `memory/sessions.db` | `memorykit/short_term.py` |
-| **长期记忆** | 这个人是谁 / 什么做法长期有效？ | 永久 | `semantic_memory.db` + `memory/*` | `memorykit/long_term.py` |
+| **长期记忆** | 这个人是谁 / 什么做法长期有效？ | 永久 | `memory/semantic_memory.db` + `memory/*` | `memorykit/long_term.py` |
 
 ### 谁写、谁读（硬约束）
 
@@ -250,337 +260,162 @@ Frontend / CLI / Streamlit
 | 短期记忆 | **只有**会话层（`Context.sink` 落库路径） | 会话恢复、会话内检索、`/api/sessions` | 工具 / 子智能体 / critic 写；把摘要当长期事实 |
 | 长期记忆 | **只有**后台写入器（`MemoryWriter` / `Critic` / `SkillQuality`） | 轮首装配一次（画像 ≤400 字常驻）、规划前 hints | 工具内写画像；每轮全量注入；同步阻塞回答 |
 
-调用矩阵（谁 → 哪层 → 什么时候）：
-
-| 调用方 | 工作记忆 | 短期记忆 | 长期记忆 |
-|---|---|---|---|
-| `Agent.handle` | 轮首 `begin_turn`，全程读写，`finally` 里 `end_turn` | 轮末经 `Context.sink` 追加消息 | 轮首读画像，异步写画像 |
-| `ManagerAgent.plan` | 读 `findings`（重规划回灌） | 读会话内检索结果 | 读画像块 + 经验 hints |
-| `LearningAgent` / `ToolHub` | 读上游槽位、写自己的结果 | — | — |
-| `OrchestratorAgent` | 读 `tool_results` | —（上下文由 Agent 传入） | —（画像由 Agent 传入） |
-| `SubAgentPool` | 独立命名空间 `subagent:<task_id>` | — | — |
-| `MemoryWriter`（后台） | — | — | 写画像 |
-| `ExecutionCritic` | 读执行上下文 | — | 写成功 / 失败经验 |
-| REST API / 前端 | — | 列、删会话 | 列、忘记忆 |
-
-### 唯一允许的流向：单向沉淀
+唯一允许的流向是**单向沉淀**：
 
 ```text
 工作记忆 ──轮末──> 短期记忆（消息原文）──抽取──> 长期记忆（画像 / 经验）
 ```
 
-反向全部禁止：长期记忆不写回短期（画像不是"说过的话"）；工作记忆不直接写长期
-（一次工具输出不能改画像）；短期内容不被当长期知识注入（会话里的一句话不是这个人的属性）。
+反向全禁：画像不写回短期；一次工具输出不改画像；会话里的一句话不被当长期知识注入。
 
-### 工作记忆的槽位契约
+**工作记忆槽位**（跨模块约定，改名先改此表）：`plan`、`tool_results`、`findings`、
+`subagent:<task_id>`、`failure`；单值 4k 字符、最多 200 槽；**只在本轮失败时** `dump()` 到
+`memory/turns/<execution_id>.json` 取证，其余轮末 `clear()`。
 
-槽位名是跨模块约定，改名先改这张表：
+**短期记忆**：全量保留、不设过期不删除；存储与注入分离 — 注入时按 token 预算裁成
+「滚动摘要 + 最近 N 轮原文 + 本轮输入」（`core/memory/session_memory.py` + `session_rollup.py`），
+会话内检索用 Python 侧 CJK 二元组打分。
 
-| 槽位 | 写入方 | 读取方 |
-|---|---|---|
-| `plan` | Agent（规划后、重规划后） | 回答生成、重试 |
-| `tool_results` | Agent（DAG 执行后） | 回答生成、Orchestrator |
-| `findings` | Agent（重规划前追加） | `prior_findings` 回灌 |
-| `subagent:<task_id>` | SubAgentPool | Agent 汇总 |
-| `failure` | Agent（失败取证） | 排障脚本 / `/api/traces` |
-
-约束：单值 4k 字符、最多 200 个槽位，超限截断并标注（工作记忆不能长成第二个数据库）。
-**只在本轮失败时** `dump()` 到 `memory/turns/<execution_id>.json` 供排障，其余情况轮末 `clear()`。
-
-### 短期记忆
-
-取舍是：**全量保留，不设过期、不删除**。存储与注入分开 —— 存储一直留着，
-注入时才按 token 预算裁剪成"摘要 + 最近 N 轮"。
-
-```
-用户消息 ──┐
-           ├─→ Context.add_message ─→ sink ─→ session_messages（全量）
-助手消息 ──┘                              │
-                                          ├─→ 滚动摘要（超过阈值时）
-                                          └─→ 会话内检索（CJK 二元组打分）
-
-每轮调 LLM：system + 滚动摘要 + 最近 N 轮原文 + 本轮输入
-```
-
-### 长期记忆由三个子库组成，但只有一个入口
+**长期记忆由三个子库组成，但只有一个入口**：
 
 | 子库 | 存什么 | 载体 | 写入方 |
 |---|---|---|---|
-| 画像 | 偏好 / 习惯 / 方法 / 雷区 / 事实 | `memory/semantic_memory.db` | `MemoryWriter`（异步 + 证据校验） |
-| 经验 | 失败诊断、成功模式、待审补丁 | `memory/failures`、`memory/successes`、`memory/skill_patches` | `ExecutionCritic`、`Reflect` |
+| 画像 | 偏好 / 习惯 / 方法 / 雷区 / 事实 | `MemoryDB`（`semantic_memory.db` 的 `memories` 表，FTS + 向量） | `MemoryWriter`（LLM 抽取 + 证据逐字校验，异步） |
+| 经验 | 失败诊断、成功模式、待审补丁 | `MemoryStore`（`experience` 表，一条一行、原文在 `payload`） | `ExecutionCritic`、`Reflect` |
 | 台账 | 技能通过率（验收 + 线上被纠正） | `memory/skills/quality.jsonl` | `SkillQualityStore` |
 
-> 画像的注入方式是"常驻"而不是"按需召回"，因为画像描述的是**这个人是谁**
-> （说话方式、习惯、做事方法），等 query 命中才注入就晚了。
-> 画像同时进入 **L2 规划提示词**（影响调哪个工具）和 **回答生成的 system prompt**
-> （影响怎么说话）—— 后者是画像真正生效的地方。
+画像**常驻注入**（不是按需召回），同时进 L2 规划提示词与回答生成的 system prompt —
+后者是「说话方式偏好」真正生效的地方。检索为 FTS5 + CJK 二元组进 RRF；
+向量通道默认关闭（没配 `EMBEDDING_PROVIDER` 时，合成随机向量比不检索更差）。
 
-### 会话恢复
+**SQLite 统一入口**：`infra/db/pool.py::connect()` 提供 WAL + `busy_timeout`；
+SQL 纯函数收口在 `infra/db/repos/{experience,memories,sessions,orchestration}.py`（一表一 repo）。
+两份长期存储不是副本、不做合并，同库不同表便于「画像 ⋈ 经验」联查与单文件备份。
 
+## 7. 自演化闭环
+
+```text
+用户纠正（隐式：core/runtime/correction.py 规则检测下一轮纠正语，关联上一轮 execution_id；
+          显式：前端 👍/👎 → WS topic feedback/<conn_id>）
+  └─▶ 上一轮重评：撤销成功记录、记为失败、生成改进补丁 (core/runtime/critic.py)
+        ├─▶ 补丁审批（POST /api/patches/{id}/approve）→ 生成新技能版本 + 切 active
+        ├─▶ 技能质量台账更新 → 低通过率自动降级
+        └─▶ 指标 adoption_rate（GET /api/memory/stats）
 ```
-浏览器                                        服务端
-  │ localStorage['skill_agent_session']         │
-  │      .session_id                            │
-  ├─────── init { session_id } ─────────────────→│
-  │                                              │ 复用该会话（内容恢复）
-  │←──── connected { session_id } ───────────────┤
-```
 
-**本地单用户**：只有使用者本人，不存在越权读取他人会话的问题。
+- 纠正检测是**纯规则**：误判会污染长期记忆，宁可漏判也不用 LLM；
+- 轮末 `_persist_turn` 把画像归纳、工具自修复、技能收割、`ExecutionCritic` 全部挂后台
+  （`_spawn_background`，持引用防 GC），**不 await** — 会话队列是串行的，await 会让下一条消息
+  等上一轮的附加价值任务跑完（实测 13s）；
+- `SelfReflectLoop`（`core/runtime/reflect.py`）按 `self_evolution_enabled` 启停，产出反思报告。
 
-### 相关位置
+## 8. 契约、策略与安全边界
 
-- `src/llm_chat_skill/core/memory/memorykit/` —— **三层门面与职责契约（改记忆先看这里）**
-- `src/llm_chat_skill/core/memory/memorykit/working.py` —— 工作记忆（轮级工作台，contextvar 暴露给工具/子智能体）
-- `src/llm_chat_skill/core/memory/session_memory.py` —— 短期记忆的真实存储（消息 / 摘要 / 检索）
-- `src/llm_chat_skill/core/memory/session_rollup.py` —— 滚动摘要
-- `src/llm_chat_skill/core/runtime/session_config.py` —— 恢复条数 / 滚动阈值
-- `src/llm_chat_skill/core/memory/semantic_memory.py` + `src/llm_chat_skill/core/memory/memory_db.py` —— 长期记忆·画像
-- `src/llm_chat_skill/core/memory/memory.py` + `src/llm_chat_skill/core/skills/skill_quality.py` —— 长期记忆·经验与台账
-- `src/llm_chat_skill/core/runtime/context.py` —— `sink` + `summary`（工作上下文，**不是**记忆）
-- `src/llm_chat_skill/core/runtime/agent.py` —— 三层的调用编排（`begin_turn` / `sink` / `profile_block` / `end_turn`）
-
-### 相关 API
-
-- `GET /api/sessions`
-- `GET /api/sessions/{session_id}/messages`
-- `DELETE /api/sessions/{session_id}`
-- `GET /api/memories`
-- `DELETE /api/memories/{memory_id}`
-
-## 7. 启动与关闭
-
-入口：`src/llm_chat_skill/launch.py`（`python -m llm_chat_skill`）；
-HTTP 层在 `src/llm_chat_skill/api/app.py`，启动/关闭编排在 `src/llm_chat_skill/api/lifecycle.py`。
-
-启动阶段：
-
-- `config.validate()` fail-fast
-- 初始化 providers
-- 初始化 ToolHub
-- 启动 session GC
-- 按配置决定是否启动反思循环
-
-关闭阶段：
-
-- 停止 GC task
-- 停止 reflect loop
-- `ToolHub.disconnect_all()`，关闭工具资源
-
-## 7.1 身份与鉴权
-
-### 管理接口
-
-- 本地单用户，**管理接口无鉴权**（`require_auth` 保留为 no-op 装饰器）
-- 删除技能 / 审批补丁 / 切换特性开关 / 复盘请求 —— 直接调用
-
-### WebSocket 会话身份
-
-- `client_id` 由**服务端签发**：客户端自带的 `conn_id` 只是消息路由句柄
-- `init` 时服务端签发 `session_id` / `client_id`
-- `session_id` 存在浏览器 `localStorage`，重连时带回即可续上会话
-- `chat` / `reset` / `feedback` 直接放行（本地单用户，无令牌）
-
-### 为什么没有用户身份
-
-项目跑在使用者本地，只有他一个人。因此**没有多用户隔离、没有令牌、没有登录**：
-
-| | 原多用户设计 | 现状 |
+| 机制 | 唯一落点 | 要点 |
 |---|---|---|
-| 身份 | `user_id` + `tenant_id` | 只有 `session_id` |
-| 令牌 | 会话令牌 + 长期用户令牌（HMAC） | 无 |
-| 假用户服务 | `core/user_service.py` + `POST /api/users` | 全部删除（含 `/api/users` 端点） |
-| 管理接口鉴权 | `OWNER_TOKEN` | 无（`require_auth` 为 no-op） |
-| 记忆隔离 | 按 `user_id` 过滤 | 按 `scope` + `agent_id` 分层 |
-| 执行目录 | 按 `user_id + session_id` | 按 `session_id` |
+| 事件契约 | `core/runtime/events.py` → `frontend/src/events.js` | 后端只写 `EV_*`、前端只用 `EV.*`；四道契约测试 + `gen_events_js.py --check` |
+| 异常策略 | 实现 `infra/errors.py::downgrade`，门面 `core/policy/exception_policy.py` | 三类：可降级（`downgrade` 记 debug 走默认值）/ 必须冒泡 / 必须重试；禁止 `except Exception: pass`；`scripts/check_except_baseline.py` 棘轮当前 373 处，只降不升 |
+| 写路径守卫 | `core/policy/workspace_paths.py::guard_write` | 所有写进 `memory/workspace/` 的代码共用一份判据：realpath 在根内（挡软链）、禁 `..`/盘符/ADS 冒号、`_run/` `agents/` `tools/` 不接收产物；错误按 `WorkspacePathError.code`（`bad_rel`/`reserved`/`escape`）分流，不解析中文文案；产物被拒写 `artifacts_skipped`，不判整轮失败 |
+| 来源白名单 | `api/middleware/origin_guard.py` | CORS 与 WS 握手共用；本地单用户无鉴权，这是唯一的浏览器侧边界 |
+| 路径锚点 | `infra/paths.py` | `REPO_ROOT` / `DATA_ROOT` / `MEMORY_DIR` / `SOUL_PATH` 唯一来源；`tests/test_paths.py` 禁止再写 `parent.parent / "memory"` |
+| 事件与日志编码 | `infra/logger.py` | 全仓 UTF-8（无 BOM、LF）；`_Utf8Stream` 包装 stdout 防 Windows 中文乱码 |
 
-**保留的是多智能体维度**：智能体私有记忆、工具归属（`owner_agent_id`）、
-执行目录隔离都还在 —— 它们与用户数无关。剥离的只是"用户"这一个维度。
+## 9. REST API 与数据目录
 
-## 8. 当前设计取舍
+`api/app.py` 注册 8 个路由模块 + `/pubsub`，按模块划分：
 
-### 已完成的收口
+| 模块 | 主要端点 |
+|---|---|
+| `routes/health.py` | `GET /`、`GET /api/health`、`GET /api/features`、`POST /api/features/self-evolution` |
+| `routes/sessions.py` | `GET /api/sessions`、`GET /api/session/messages`、`GET /api/sessions/{id}/messages`、`DELETE /api/sessions/{id}` |
+| `routes/traces.py` | `GET /api/traces` |
+| `routes/memories.py` | `GET /api/memories`、`DELETE /api/memories/{id}`、`GET /api/memory/stats`、`/api/memory/overview`、`/api/memory/profile`（及删除） |
+| `routes/reflections.py` | `GET /api/reflections`、`POST /api/reflections/request` |
+| `routes/skills.py` | `GET /api/skills`、`GET /api/skills/quality`、`POST /api/skills/reload`、按名称/版本删除、教学会话与技能草稿审批 |
+| `routes/tools.py` | `GET /api/tools`、工具提案审批、能力缺口/健康度、补丁审批、`GET /api/competences` |
+| `routes/artifacts.py` | `GET /api/artifacts`、`GET /api/artifacts/{name:path}`、`POST /api/upload`、`GET /api/uploads/{session_id}/{name}` |
+| `websocket.py` | `WS /pubsub` |
 
-- 同步入口与异步主链路统一（`Agent.chat()` 复用同一事件循环）
-- 配置启动失败直接中止
-- 搜索工具不再阻塞事件循环
-- 补丁审批从“内存修改”改为“文件持久化修改”
-- 补丁审批从“原地改写 YAML”改为“生成新版本 + 切 active”
-- 补丁发布前跑回归样例（`src/llm_chat_skill/core/runtime/result_validator.py`），自动发布还需写审计记录
-- 每次 `handle()` 生成唯一 `execution_id`，失败记录不再互相覆盖
-- 规划器工具枚举从 `ToolHub` 动态生成
-- WebSocket 连接由服务端签发 `client_id` 作为路由句柄，**不校验令牌**（本地单用户）
-- 会话跨连接稳定：`session_id` 由客户端带回，服务端据此恢复会话内容
-- 意图识别的三处关键词误伤已修（结构化正则 + 元问题拦截）
-- 意图识别已分层：L0 守卫层（0 LLM）→ L1 闭集判别（一次 LLM 调用）→ L2 规划（不再输出意图）
-  → L3 澄清（意图不明时问一句 + 候选项）；L1 低置信升级 L2 兜底，分类失败不拖垮链路
-- 会话内容全量落库，服务重启 / 浏览器刷新后可继续问答（短期记忆）
-- 用户画像（长期记忆）已接入主链：**LLM 抽取（证据校验）** → 去重/冲突 → 入库 → **每轮常驻注入**；
-  混合检索用 RRF（本地单用户，无 `user_id` 过滤）
-- 画像进 **回答生成的 system prompt**（不只是规划器）—— 说话方式偏好这才真正生效
-- 长期记忆检索对中文可用：FTS5 切不开汉字，另有一条 **CJK 二元组通道**一起进 RRF
-- 向量通道**默认关闭**：没配 `EMBEDDING_PROVIDER` 就只用 FTS + CJK；
-  合成向量（`mock`）会被类型级拒绝 —— 随机向量做语义检索比不检索更差
-- 每轮分阶段耗时落盘（`src/llm_chat_skill/core/runtime/trace.py`），`scripts/trace_report.py` 汇总，`GET /api/traces` 查询
-- SQLite 统一走 `src/llm_chat_skill/infra/db/pool.py::connect()`：WAL + `busy_timeout`，并发写不再锁库
-- 「忘掉这件事」软删除并同步清 FTS 索引，删掉的不再被召回
-- 自演化面板走真实 API
-- **用户纠正信号已接通**（自演化闭环的关键）：
-  - 两条入口走同一条链路 —— 隐式（`src/llm_chat_skill/core/runtime/correction.py` 纠正语检测，关联上一轮 `execution_id`）
-    与显式（前端 👍/👎 → WS topic `feedback/<client_id>`）
-  - 纠正触发**上一轮重评**：撤销它的"成功"记录、记为失败、生成改进补丁
-  - 新指标**答案采纳率** `adoption_rate`（`GET /api/memory/stats`）——
-    比只看工具成功率的 `success_rate` 诚实得多
-  - 纠正检测是纯规则：误判会污染长期记忆，宁可漏判也不用 LLM
-- 回答出口统一兜底：上游返回空内容时给明确失败说明，不给用户空气泡
-- **技能质量台账**（`src/llm_chat_skill/core/skills/skill_quality.py`）：验收样例（离线）+ 线上被纠正（真实）
-  两类信号合账 → 低通过率技能自动降级，不再被 planner 选中；
-  降级是推导出来的，数据变好自动恢复
-- **能执行代码**：`python_exec` 子进程隔离（独立 cwd / `-I` / env 白名单 / 超时 / AST 黑名单）；
-  `write_script` 持久化脚本。**子进程隔离是崩溃隔离不是安全边界**，
-  多租户对外开放前必须关掉 `CODE_EXEC_ENABLED` 或换容器隔离
-- **用户可见可管理自己的长期记忆**（「记忆」面板）:
-  列出、分类、逐条忘掉、全部忘掉;同时显示正在注入的内容。
-  **没有用户隔离维度**：本地只有一个人，按 `session_id` 与 `scope` 分层
-- **能读文件**：`read_file` 读文本文件（源码/配置/日志），返回带行号的内容；
-  单文件上限 10MB，超了明确报错而不是截断当全文；
-  大文件分段读；凭据类文件里的密钥值打码后再返回
-- **能读文档并引用原文**：`read_document` 返回带锚点的 markdown
-  (锚点带页码/表名/单元格),再用 `locate_document` 反查原文;
-  扫描件 PDF 明确报错而不是返回空
-- **MCP 工具源**：配 `MCP_SERVERS` 即可接入现成工具器；单服务器失败不影响启动
-- **意图只由 LLM 判**：规则退到「结构守卫」（只判空输入）。
-  实测 130 条：规则+LLM 94.7% vs 只有 LLM 97.7% —— 用规则猜说法是在拖低准确率
-- **有真机基线了**（DeepSeek `deepseek-flash`）：L1 意图开发集 38 条 100%、
-  留出集+封存集 96.3%；画像抽取精确率 100%（CI 闸门 ≥95%）；
-  基线按**分布**报（多遍跑，取最差一遍做闸门），不是单次数字
-- **事件名有唯一来源**：`src/llm_chat_skill/core/runtime/events.py` → 生成 `frontend/src/events.js`，
-  后端只写常量、前端只用 `EV.*`；四道契约测试守着（见 §8.5）
-- **工具参数有校验边界**：`src/llm_chat_skill/tools/validation.py` 在 `hub` 执行前校验必填 / 未知 /
-  类型 / enum，未知参数给近似候选（`file_path` → `path`），不再"静默空转"
-- **前端只有一个 HTTP 出口**：`frontend/src/api/client.js`（超时 / ApiError / 具名接口），
-  页面里不再有裸 `fetch`
-- **会话串行化**：`Session.submit()` 单队列 + worker；重连复用同一个 Agent
-  （`session_id → Session` 索引），不再出现"同 session 两个 Agent 同时写库"
-- **工程质量有闸门**：ruff（E4/E7/E9/F）零告警；`requirements.txt` 有上界 +
-  `requirements.lock`；`except Exception` 走棘轮（基线 365，只降不升）
+前端只有一个 HTTP 出口 `frontend/src/api/client.js`（超时 / ApiError / 具名接口），页面里不写裸 `fetch`。
+
+数据目录（仓库根 `memory/`）：`sessions.db`（短期记忆）、`semantic_memory.db`（长期记忆·画像）、
+`orchestration.db`（编排批次）、`kb_demo.db`（知识库 demo）、`audit/`、`failures/`、`successes/`、
+`reflections/`、`skill_patches/`、`skills/quality.jsonl`、`turns/`（失败取证）、`teachings/`、`tools/`、`workspace/`、`uploads/`。
+`soul/SOUL.md` 是可选的 soul 配置（`soul_enabled` 默认关）。
+
+## 10. 配置与可观测
+
+配置集中在 `infra/config.py`（pydantic-settings，读仓库根 `.env`），`config.validate()` 启动时 fail-fast。
+主要开关分组：
+
+- **Provider / Embedding**：`DEFAULT_PROVIDER`、`OPENAI_API_KEY`、`EMBEDDING_PROVIDER`（空 = FTS-only）
+- **安全**：`CODE_EXEC_ENABLED`、`MCP_ENABLED`、`CORS_ALLOWED_ORIGINS`
+- **能力**：`TOOL_CREATION_ENABLED`、`TOOL_REPAIR_ENABLED`、`SKILL_HARVEST_ENABLED`、`SELF_EVOLUTION_ENABLED`、`SEMANTIC_MEMORY_ENABLED`
+- **目标循环与收敛**：`GOAL_LOOP_ENABLED`、`GOAL_MAX_STEPS`、`GOAL_MAX_CYCLES`、`GOAL_TIME_BUDGET_S`、`CONVERGENCE_POLICY`、`AUTO_GRANT_STEPS`
+- **子智能体**：`SUBAGENTS_ENABLED`、`SUBAGENT_DELEGATE_ENABLED`、`SUBAGENT_MAX_DEPTH`、`SUBAGENT_MAX_TREE_NODES`、`SUBAGENT_BUDGET_TREE_ENABLED`、`ORCHESTRATION_PERSIST_ENABLED`
+- **意图**：`INTENT_L1_ENABLED`、`INTENT_L1_THRESHOLD`、`INTENT_MODEL`、`PLANNER_STREAM_ENABLED`
+- **兼容字段**：`OWNER_TOKEN` / `SESSION_SECRET` 已废弃不再生效
+
+可观测：`core/runtime/trace.py` 记录每轮分阶段耗时落 `memory/audit/traces.jsonl`
+（`scripts/trace_report.py` 汇总，`GET /api/traces` 查询）；`core/runtime/step_ledger.py` 与
+`budget_tree.py` 记账步数与预算。
+
+CI / 本地闸门：
+
+```bash
+python -m pytest -q                          # pytest.ini 配 pythonpath=src
+python -m ruff check .                       # E4/E7/E9/F 零告警
+python scripts/check_import_boundaries.py    # 分层依赖 + 循环依赖棘轮
+python scripts/check_except_baseline.py      # except Exception 只降不升
+python scripts/gen_events_js.py --check      # 事件契约同源
+```
+
+## 11. 当前设计取舍与已知限制
+
+### 已收口的关键决策
+
+- 单一 `src/` 包 + 依赖棘轮，循环依赖团清零；路径锚点、SQLite 连接池与 repos 统一
+- 同步与异步入口统一（`Agent.chat()` 复用同一事件循环，避免工具 HTTP 连接池跨 loop 失效）
+- 会话跨连接稳定 + 单队列串行 + dispatcher 只投递不执行；WS 事件增量合并
+- 意图识别解耦为四层，规则退回结构守卫；规划器工具枚举从 `ToolHub` 动态生成
+- 记忆三层收口到 `memorykit/`，单向沉淀；长期记忆中文检索可用（FTS + CJK + RRF），向量默认关
+- 自演化有真实质量信号（隐式 + 显式纠正）、补丁回归校验、版本化发布与技能质量降级
+- 工作区写路径守卫统一判据；产物被守卫拒绝不判整轮失败
+- 工程质量闸门齐全（ruff、依赖边界、except 棘轮、事件契约、需求上界与 lock）
 
 ### 仍然存在的限制
 
-- `docs/` 下的细分设计文档仍有部分历史描述，需继续同步
-- `frontend` 没有端到端自动化测试
-- 长期记忆面板已做（`MemoryPanel.vue` 接 `GET /api/memory/profile` 与 `/api/memory/overview`），
-  但**没有**「这条记忆是从哪句话来的」溯源展示
-- 用户画像抽取是 **LLM + 证据校验**（`src/llm_chat_skill/core/memory/memory_writer.py` + `src/llm_chat_skill/core/memory/profile_llm.py`），
-  不是纯规则；召回率的天花板在于"用户没说出口的偏好"抽不出来
-- 记忆三层已收口到 `src/llm_chat_skill/core/memory/memorykit/`（调用方只认三个门面）。
-  底层是**两张表、互斥职责**：画像在 `MemoryDB`（`memories` 表，带 FTS +
-  向量，供语义检索），经验在 `MemoryStore`（`experience` 表，一条一行、
-  原文存 `payload`）。两份数据不是副本，所以不做合并；`long_term` 门面收口。
-  同库不同表的好处是"画像 ⋈ 经验"一条 SQL 就能查，备份也只有一份
-- `Agent.handle()` 52 行（原 494），只表达"这一轮怎么走"：
-  `_begin_turn` → `_plan_turn` → 分流（澄清 / `_handle_quick_intents` /
-  `_execute_goal_loop`）→ `_synthesize` → `_persist_turn` → `_end_turn`。
-  跨 stage 的状态全在 `src/llm_chat_skill/core/runtime/turn_context.py::TurnContext` 上（每轮一个，
-  轮末随工作记忆一起收，不跨轮复用）。
-  `tests/test_turn_and_plan_stages.py` 用 AST 钉住"handle ≤ 60 行、且必须真的
-  调这几个 stage" —— 只靠 code review 挡不住它慢慢长回去
-- `ManagerAgent` 1038 行：提示词（`src/llm_chat_skill/agents/prompts.py`）、判别层
-  （`src/llm_chat_skill/agents/intents.py`）、数据类型（`src/llm_chat_skill/agents/manager_types.py`）已拆出；
-  `plan()` 58 行，L0/L1/L2 三层各自是独立方法（`_guard_plan` /
-  `_l1_plan` / `_llm_plan_inner`），L2 内部再分"问模型（`_ask_planner`）"
-  与"把输出翻成 PlanResult（`_build_plan_result`）"。
-  **行数没有再降**：拆成可单测的方法必然多出 docstring 与参数，
-  原来按"行数降 50%"验收这条是错的，见 `docs/19` §06
-- 经验存储已从 JSON 目录树搬到 SQLite（`experience` 表），老的 JSON 目录
-  用 `scripts/migrate_experience_to_sqlite.py` 一次性导入（幂等 + 可按批次回滚），
-  见 `docs/20`。`export_json()` 保留为单向出口，供人工审阅与备份
-- `src/llm_chat_skill/core/subagents/agentkit` 已收口：主链**直接**引用 `roles` / `sources`，`context` / `memory`
-  经 `sources` 间接使用，`identity` / `brief` / `blackboard` / `messaging` 是契约层。
-  接线表在 `src/llm_chat_skill/core/subagents/agentkit/__init__.py`，由 `test_declared_wiring_matches_reality` 守着；
-  多智能体协作能力仍未全部启用（当前主链只用单角色 + 事件推送）
-- **自演化质量信号已接通**，但**只有纠正信号**：
-  `user_feedback` 现在会被写入（隐式纠正语 + 前端 👍/👎），critic 会把被纠正的轮次记成失败；
-  见 `docs/archive/14` §2.3
-- **技能质量台账已建**，但验收样例仍由"提补丁的人"自己给，
-  缺独立于实现者的标准；见 `docs/archive/14` §2.4
-- **真模型基线已建立，但只覆盖意图与画像**：L1 意图（开发集 100% / 留出集 94.7%）、
-  画像抽取（精确率 100%）。**答案质量与澄清质量仍没有基线** —— 那要有标注问答对；
-  且基线是单模型的，换模型必须重跑；见 `docs/archive/14` §4.1
-- L1 判别每轮多一次 LLM 调用（主路径 +1 轮往返），可用 `INTENT_MODEL` 指向更快的模型
-- 会话内检索是 Python 侧 CJK 二元组打分，十万级消息后需要换 `sqlite-vec` 之类
-- 第三方 WebSocket 客户端必须回 RPC ACK（服务端事件推送是请求/响应式的），
-  服务端另有 `PUSH_TIMEOUT=10s` 兜底，但客户端不回 ACK 时每条事件会多等一个超时
+- `Session` 是进程内实现（TTL GC），重启丢失内存态；但会话内容全量落库、可恢复
+- 长期记忆面板已做（列出、分类、逐条/全部忘掉、显示正在注入的内容），但没有「这条记忆来自哪句话」的溯源展示
+- 画像抽取是 LLM + 证据校验，召回率天花板在于「用户没说出口的偏好」抽不出来
+- 没有多用户隔离；本地单用户形态可接受，对外开放前必须补齐鉴权并关掉 `CODE_EXEC_ENABLED`
+- 答案质量与澄清质量仍无真机基线（L1 意图与画像抽取已有，按分布多遍跑取最差一遍做闸门）；换模型须重跑
+- L1 判别每轮多一次 LLM 调用（可用 `INTENT_MODEL` 指向快模型）
+- 会话内检索是 Python 侧 CJK 二元组打分，十万级消息后需换专用向量索引
+- 第三方 WS 客户端必须回 RPC ACK；不回时每条事件多等 `PUSH_TIMEOUT=10s`
+- 前端没有端到端自动化测试；`docs/` 下编号文档仍有部分历史描述（见 `docs/00-总览.md` 的「历史快照」标注）
 
-
-## 8.5 事件契约（前后端唯一真相）
-
-事件名以前散在十几个文件里各写一遍字面量：后端 `emit("thinking")`、前端
-`wsService.on('thinking')`。改一个名字要全仓搜，**漏掉任何一端都不报错** ——
-只是那个面板从此不动了，而且没人知道为什么。
-
-现在只有一个来源：
+## 12. 目录摘要
 
 ```text
-src/llm_chat_skill/core/runtime/events.py  ──(scripts/gen_events_js.py)──>  frontend/src/events.js
-      │                                                  │
-      │ 后端：emit(EV_THINKING, ...)                      │ 前端：wsService.on(EV.THINKING, ...)
-      └──────────────────────────────────────────────────┘
-                     tests/test_event_contract.py 守着
-```
-
-- **后端**只能 `from llm_chat_skill.core.runtime.events import EV_*`，不允许写字面量；
-- **前端**只能用 `EV.*`（`events.js` 由脚本生成，禁止手改）；
-- 事件分两类：`STREAM_EVENTS`（推前端）与 `AUDIT_EVENTS`（只落 `memory/audit/`）。
-
-测试有四道闸，任何一端偷写新名字都会红：
-
-1. 后端出现的字面量事件名必须在 `src/llm_chat_skill/core/runtime/events.py` 里；
-2. 前端出现的事件名必须在契约里；
-3. `EV.XXX` 引用的常量必须真实存在 —— **JS 里 `on(undefined)` 不报错，
-   只会让监听永远不触发**，这是比写错字符串更隐蔽的失效；
-4. `events.js` 必须与重新生成的结果逐字节一致（防止手改或忘了重新生成）。
-
-CI 里也跑 `python scripts/gen_events_js.py --check`。
-
-## 8.6 异常分类约定
-
-宽捕获 `except Exception` 不是问题本身 —— **静默吞掉**才是。
-统一按三类处理（`src/llm_chat_skill/core/policy/exception_policy.py` 是"降级"这一类唯一的落点）：
-
-| 类别 | 什么时候用 | 怎么写 | 例子 |
-|---|---|---|---|
-| **可降级** | 外部依赖 / 观测 / 缓存失败，失败不影响主链路 | `except Exception as exc: downgrade(exc, where=...)` —— 记 debug 后走默认值 | 画像读取失败用空串、审计写失败不影响业务 |
-| **必须冒泡** | 数据完整性 / schema 不一致 / 配置错误 | 捕获窄异常类型后 `raise`，或干脆不捕获 | JSON 解析失败、DB 行与 FTS 索引不一致 |
-| **必须重试** | 网络 / 子进程 / 临时 I/O | 交给该层已有的重试逻辑，不在业务层假装成功 | 工具调用重试、Provider 请求重试 |
-
-**硬约束**：不允许 `except Exception: pass`（静默吞）。
-这类写法已全部替换为 `downgrade()`；CI 有检查，`scripts/check_except_baseline.py`
-保证总数只降不升，新增一处就得说明理由。
-
-注意 `downgrade()` 记的是 **debug** 而不是 warning：这些降级点是设计意图，
-用 warning 会淹没真正的问题；但完全静默会让"功能悄悄失效"无从排查。
-
-## 9. 目录摘要
-
-```text
-src/llm_chat_skill/         Python 代码包（src layout，可 pip install -e .）
-  __init__.py / __main__.py  包入口（python -m llm_chat_skill）
+src/llm_chat_skill/         Python 单包（src layout，可 pip install -e . --no-deps）
+  __init__.py / __main__.py 包入口（python -m llm_chat_skill）
   launch.py                 唯一启动入口：uvicorn 跑 api.app.app
   api/                      接入层：app.py / lifecycle.py / websocket.py / routes/* / middleware/
-  agents/                   三个业务 Agent + Trainer；agents/prompts.py 是规划提示词与 schema
-  core/runtime/             Agent、Context、DAG、Critic、Reflect、事件契约 events.py
-  core/memory/              长期/短期/工作记忆（memorykit/ 是三层门面）
-  core/intents/             意图分层：L0 detector / L1 llm_judge / L3 clarifier
-  core/skills/              技能质量账本与收割
-  core/policy/              工作区守卫、路径解析、工具健康、异常策略
-  core/subagents/           子智能体与 agentkit/
-  skills/                   技能模型、加载、注册、存储（含 user/*.yaml）
-  tools/                    工具实现与 ToolHub（validation.py 是参数校验边界）
-  infra/                    配置 paths/config、Provider、日志、db/（SQLite 连接池与 repos）
-frontend/                   Vue 3 前端（HTTP 统一走 frontend/src/api/client.js）
-scripts/                    gen_events_js.py、check_except_baseline.py、check_import_boundaries.py 等
+  agents/                   三个业务 Agent + SkillTrainer + 提示词与意图编排
+  core/runtime/             Agent 主链与 mixin、Context、DAG、目标循环、收敛、委派、
+                            预算树、会话、事件契约 events.py、trace、critic、reflect
+  core/memory/              三层记忆（memorykit/ 是唯一门面）+ 画像/经验/检索实现
+  core/intents/             L0 detector / L1 llm_judge / L3 clarifier / 标签定义
+  core/skills/              技能质量账本、方法论收割、补丁维护
+  core/policy/              工作区守卫、路径解析、能力清单、工具健康与自修复、异常门面
+  core/subagents/           子智能体运行时与 agentkit/ 契约层
+  skills/                   技能模型、加载、注册、存储、校验（含 user/*.yaml）
+  tools/                    ToolHub、20 个内置工具、参数校验、sources/（Python 与 MCP）
+  infra/                    配置、路径、Provider、日志、errors、db/pool.py + repos/
+frontend/                   Vue 3 前端（HTTP 统一走 src/api/client.js，事件统一走 src/events.js）
+scripts/                    事件生成、依赖/异常棘轮、评估与迁移脚本
 tests/                      pytest（pytest.ini 里 pythonpath=src，无需安装即可跑）
-ui/                         Streamlit / CLI
-docs/                       细分设计文档（00-总览里标注了哪些是历史快照）
+memory/                     运行时数据（SQLite 库、审计、经验、补丁、产物）
+docs/                       方案、详细设计与历史快照（索引见 docs/00-总览.md）
 ```
