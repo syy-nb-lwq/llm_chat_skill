@@ -10,6 +10,7 @@
 `_collect_artifacts` 等方法。
 """
 import time
+from dataclasses import asdict, replace
 from typing import Dict, List
 
 from llm_chat_skill.agents.learning import ToolTask
@@ -21,7 +22,7 @@ from llm_chat_skill.core.runtime.events import (
     EV_THINKING,
 )
 from llm_chat_skill.core.runtime.turn_context import TurnContext
-from llm_chat_skill.core.policy.exception_policy import downgrade
+from llm_chat_skill.core.runtime.turn_events import send_event
 
 
 class TurnPipelineMixin:
@@ -73,41 +74,27 @@ class TurnPipelineMixin:
         # 提取实体,供 Skill DAG 的 params 用 (${user_input.city})
         tc.entities = self._extract_entities(tc.user_input)
 
-        # 让子智能体知道"这是谁在问"、"前面聊到哪了"
-        try:
-            from llm_chat_skill.core.subagents import default_tree_state, push_tree, set_current_context
+        from llm_chat_skill.core.runtime.budget_tree import make_root
+        from llm_chat_skill.core.subagents import delegation_scope
+        from llm_chat_skill.infra.config import config
 
-            # 共享主对话上下文 —— 否则子智能体不知道"发"指的是什么。
-            # 给**快照**而不是本体:子智能体是并发跑的(gather),
-            # 共享本体会看到互相穿插的消息列表。快照不带 sink,
-            # 也不会把子智能体看到的东西再落一遍库。
-            set_current_context(self.context.snapshot())
-            # 本次 turn 的委派树名额（docs/29 §5.3）：深度 × 扇出各自合法时
-            # 总量仍可能荒谬，节点数是最接近真实成本的那道闸门。
-            push_tree(default_tree_state())
-            # 预算树根：一次 turn 一个，额度 = 目标循环的步数预算。
-            # 关掉开关就退化成"各节点独立记账"（改造前的行为）。
-            from llm_chat_skill.infra.config import config as cfg
-
-            if bool(getattr(cfg, "subagent_budget_tree_enabled", True)):
-                from llm_chat_skill.core.runtime.budget_tree import make_root, push_budget_node
-
-                push_budget_node(make_root(self._goal_max_steps()))
-        except Exception as exc:
-            downgrade(exc, where='core/agent.py')
-
+        max_steps = self._goal_max_steps()
+        shared = getattr(config, "subagent_budget_tree_enabled", True)
+        budget_node = make_root(max_steps) if shared and max_steps > 0 else None
         tools_start = time.perf_counter()
-        goal = await run_goal_loop(
-            first_plan=tc.plan,
-            plan_fn=lambda prior: self._replan(tc, prior),
-            execute_fn=lambda p: self._run_plan_tasks(tc, p),
-            emit=emit,
-            enabled=self._goal_loop_enabled(),
-            max_rounds=self._goal_max_rounds(),
-            max_steps=self._goal_max_steps(),
-            budget_s=self._goal_budget_s(),
-            is_clarify=lambda p: getattr(p, "intent", None) == IntentType.CLARIFY,
-        )
+        with delegation_scope(self.context.snapshot(), budget_node):
+            goal = await run_goal_loop(
+                first_plan=tc.plan,
+                plan_fn=lambda prior: self._replan(tc, prior),
+                execute_fn=lambda p: self._run_plan_tasks(tc, p),
+                emit=emit,
+                enabled=self._goal_loop_enabled(),
+                max_rounds=self._goal_max_rounds(),
+                max_steps=max_steps,
+                budget_node=budget_node,
+                budget_s=self._goal_budget_s(),
+                is_clarify=lambda p: getattr(p, "intent", None) == IntentType.CLARIFY,
+            )
         tc.goal = goal
         tc.tool_results = goal.tool_results
 
@@ -121,7 +108,7 @@ class TurnPipelineMixin:
         # 独立字段,不挂在 messages[-1] 上 —— 挂消息会挂错
         # (写到这里时最后一条还是用户消息),而且空列表会被
         # 当成"没有记录",导致重试重跑更早一轮的旧工具。
-        self.context.set_last_tool_tasks(tc.plan.tool_tasks)
+        self.context.set_last_tool_tasks(tc.retry_tasks)
 
         if tc.trace is not None:
             from llm_chat_skill.core.runtime.trace import STAGE_TOOLS
@@ -146,7 +133,7 @@ class TurnPipelineMixin:
         emit(EV_THINKING, {"stage": "tools_running", "count": len(plan.tool_tasks)})
 
         async def on_tool_event(event: str, payload: dict):
-            emit(event, payload)
+            await send_event(emit, event, payload)
 
         planned_tasks: List[ToolTask] = []
         used_dag = False
@@ -182,11 +169,30 @@ class TurnPipelineMixin:
             added = fill_script_dependencies(planned_tasks)
             if added:
                 emit(EV_THINKING, {"stage": "deps_filled", "edges": added})
-        tc.planned_tasks = planned_tasks
-        return await self.learning.execute_dag(
+        if used_dag:
+            # 技能可能展开为与规划层不同的动作，必须按实际待执行参数复核。
+            plan.tool_tasks = [asdict(task) for task in planned_tasks]
+            tc.waiting_decision = self._maybe_request_decision(tc)
+            if tc.waiting_decision:
+                plan.decision_request = tc.waiting_decision.to_dict()
+                return {}
+
+        results = await self.learning.execute_dag(
             planned_tasks, on_tool_event,
             user_input={"text": tc.user_input, **tc.entities}
         )
+        from llm_chat_skill.core.runtime.goal_runner import unique_result_key
+
+        if results and not any((getattr(r, "meta", None) or {}).get("budget_exhausted") for r in results.values()):
+            tc.retry_tasks = list(plan.tool_tasks)
+        specs = {task.id: task for task in planned_tasks}
+        used = {task.id for task in tc.planned_tasks}
+        for task_id in results:
+            key = unique_result_key(used, task_id)
+            used.add(key)
+            if task_id in specs:
+                tc.planned_tasks.append(replace(specs[task_id], id=key))
+        return results
 
     async def _replan(self, tc: TurnContext, prior_findings: str):
         """目标没做完 → 带着上一轮的结论重新规划，并更新 `tc.plan`。"""
@@ -203,6 +209,10 @@ class TurnPipelineMixin:
             prior_findings=prior_findings,
         )
         tc.plan = new_plan
+        tc.approved_scope = None  # 一次确认只覆盖当前计划
+        tc.waiting_decision = self._maybe_request_decision(tc)
+        if tc.waiting_decision:
+            new_plan.decision_request = tc.waiting_decision.to_dict()
         return new_plan
 
     async def _synthesize(self, tc: TurnContext) -> str:
@@ -231,7 +241,7 @@ class TurnPipelineMixin:
             )
         except Exception:
             # 流式通道挂了就退到非流式一次性生成 —— 用户至少能拿到答案
-            from llm_chat_skill.core.runtime.answer_filter import filter_answer
+            from llm_chat_skill.core.runtime.answer_filter import filter_answer, single_total_reply, wants_single_total
 
             ans = await self.orchestrator.orchestrate(
                 tc.user_input, tc.tool_results, tc.skill, self.context,
@@ -240,6 +250,8 @@ class TurnPipelineMixin:
                 goal_note=goal_note,
             )
             ans = filter_answer(ans)  # 同样挡住幻觉的 tool_call 标记
+            if not goal_note and wants_single_total(tc.user_input):
+                ans = single_total_reply(ans)
             emit(EV_MESSAGE_DELTA, {"delta": ans})
 
         ans = self._ensure_answer(ans)
@@ -248,11 +260,12 @@ class TurnPipelineMixin:
         ans = self._verify_deliverables(ans, tc.tool_results)
         # 本轮的工具计划跟着这条助手消息一起落库 —— 会话恢复后
         # 才能知道上一轮调了哪些工具(重试要用)。
-        self.context.add_assistant_message(ans, tool_tasks=tc.plan.tool_tasks)
+        artifacts = self._collect_artifacts(tc.tool_results)
+        self.context.add_assistant_message(ans, tool_tasks=tc.retry_tasks, artifacts=artifacts)
         # 把本轮产物一起给前端 —— 否则"生成的视频/报表"做出来了用户也看不到
         emit(EV_MESSAGE_FINAL, {
             "content": ans,
-            "artifacts": self._collect_artifacts(tc.tool_results),
+            "artifacts": artifacts,
         })
 
         tc.duration_ms = (time.time() - tc.start) * 1000

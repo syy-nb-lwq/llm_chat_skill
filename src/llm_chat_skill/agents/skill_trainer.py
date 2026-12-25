@@ -26,13 +26,6 @@ from llm_chat_skill.agents.teaching_session import (
 )
 
 
-_TEACHING_KEYWORDS = [
-    "以后", "记住", "下次", "按这个", "按我的", "原则", "方法论",
-    "教你", "教你做", "教你分析", "记住这个", "步骤是", "正确做法",
-    "以后都", "以后按", "以后要", "应该这样做", "学一下", "学个新技能",
-]
-
-
 EXTRACT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -65,17 +58,6 @@ EXTRACT_SCHEMA = {
 }
 
 
-CONFIRM_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "is_teaching": {"type": "boolean"},
-        "confidence": {"type": "number"},
-        "reason": {"type": "string"},
-    },
-    "required": ["is_teaching"],
-}
-
-
 class SkillTrainer(BaseAgent):
     """教导闭环 Agent(支持多轮)"""
 
@@ -87,26 +69,22 @@ class SkillTrainer(BaseAgent):
         self.teaching_store = teaching_store or get_teaching_store()
 
     def system_prompt(self) -> str:
-        return """你是一个技能训练助手,负责从用户的教导中抽取技能规格。"""
+        return """只抽取用户提供并要求助手复用的工作方法。区分长期规则、示例数据与本次参数。不要把用户的求教、引用内容、临时操作或个人事实固化为技能。"""
 
     # ===== 入口 =====
 
-    def _heuristic_teaching(self, text: str) -> bool:
-        return any(kw in text for kw in _TEACHING_KEYWORDS)
-
     async def detect(self, user_input: str) -> Tuple[bool, float, str]:
-        if not self._heuristic_teaching(user_input):
-            return False, 0.0, "启发式未命中"
+        """复用同一套方向判据，分类失败时不自动进入教学模式。"""
+        from llm_chat_skill.core.intents.intent_labels import IntentLabel
+        from llm_chat_skill.core.intents.llm_judge import get_l1_classifier
 
-        prompt = f"""判断以下用户输入是否在"教"系统做事(传授方法/原则/步骤)。
-用户输入: {user_input}
-严格输出 JSON: {{"is_teaching": true/false, "confidence": 0.0~1.0, "reason": "简短理由"}}"""
-        try:
-            obj = await self.think_json(prompt, CONFIRM_SCHEMA)
-            return bool(obj.get("is_teaching")), float(obj.get("confidence", 0.5)), obj.get("reason", "")
-        except Exception as e:
-            self.logger.warning("SkillTrainer", f"LLM 确认失败: {e},降级为启发式结果")
-            return self._heuristic_teaching(user_input), 0.5, "LLM 确认失败"
+        classifier = get_l1_classifier()
+        decision = await classifier.classify(user_input)
+        if decision is None:
+            return False, 0.0, "未能确认教学意图"
+        confirmed = (decision.label is IntentLabel.TEACH and not decision.needs_clarify
+                     and classifier.is_confident(decision))
+        return confirmed, decision.confidence, decision.reason
 
     async def start_or_continue(
         self,
@@ -334,14 +312,14 @@ class SkillTrainer(BaseAgent):
         prompt = f"""从教导内容中抽取技能规格:
 教导内容: {user_input}
 
-可用的真实工具名（**只能从这里选**，不要编造 get_weather 之类不存在的名字）：
+可用的真实工具名（**只能从这里选**，不允许虚构工具）：
 {available}
 
 输出 JSON:
 {{"name": "简短英文名", "method": "方法论", "capability": "能力描述", "patterns": ["关键词"], "tags": ["标签"], "required_tools": ["这套技能要用到的工具名"], "steps": [{{"id": "step1", "name": "步骤名", "description": "描述", "tool": "工具名或留空"}}]}}
 
 required_tools 填执行这套技能**实际需要调用的工具**，且必须是上面列出的真实工具名
-（例如用户说"查天气"→ 用 `weather_query`）；纯判断/回答类不需要工具时填空数组 []。
+；纯判断/回答类不需要工具时填空数组 []。
 不要把无关工具列进去 —— 子智能体会按这份清单裁剪工具表，列多了会重新撑大上下文并造成工具漂移。"""
         try:
             obj = await self.think_json(prompt, EXTRACT_SCHEMA)
@@ -355,7 +333,7 @@ required_tools 填执行这套技能**实际需要调用的工具**，且必须�
             sid = s.get("id") or f"step{i+1}"
             tool = s.get("tool")
             # 模型偶尔会自造工具名（get_weather 之类）→ 置空，避免校验失败卡在教学追问
-            if tool and known and tool not in known:
+            if tool and tool not in known:
                 tool = None
             steps.append(SkillStep(
                 id=sid,
@@ -382,7 +360,7 @@ required_tools 填执行这套技能**实际需要调用的工具**，且必须�
             steps=steps,
             required_tools=[
                 t for t in (obj.get("required_tools") or [])
-                if t and (not known or t in known)
+                if t and t in known
             ],
             examples=[user_input[:200]],
             source="taught",

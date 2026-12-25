@@ -376,9 +376,17 @@ class VideoConcatTool(Tool):
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
-                _, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=FFMPEG_TIMEOUT_S
-                )
+                try:
+                    _, stderr = await asyncio.wait_for(
+                        proc.communicate(), timeout=FFMPEG_TIMEOUT_S
+                    )
+                finally:
+                    if proc.returncode is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                        await asyncio.wait_for(proc.communicate(), timeout=5)
             except asyncio.TimeoutError:
                 return False, f"ffmpeg 超时（{FFMPEG_TIMEOUT_S}s）"
             except Exception as exc:

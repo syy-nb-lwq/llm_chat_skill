@@ -506,10 +506,12 @@ def build_execution_context(
         )
         meta = getattr(result, "meta", {}) or {}
 
-        # 真实工具名:优先 task_specs,其次 meta,最后才退回旧的推断逻辑
+        # 历史记录可能只有末轮的规格，不能归给另一个同 id 的工具。
+        if meta.get("tool") and meta["tool"] != spec.get("type"):
+            spec = {}
         tool_name = (
-            spec.get("type")
-            or meta.get("tool")
+            meta.get("tool")
+            or spec.get("type")
             or (task_id if task_id.startswith("tool:") else f"task_{task_id}")
         )
 

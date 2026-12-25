@@ -2,6 +2,7 @@
 from typing import List, Dict, Optional, AsyncIterator, Union
 import anthropic
 
+from llm_chat_skill.infra.token_usage import ModelCall
 from llm_chat_skill.infra.providers.base import BaseProvider, ChatDelta
 
 
@@ -92,6 +93,7 @@ class AnthropicProvider(BaseProvider):
         **kwargs,
     ) -> str:
         model = model or self.default_model
+        call = ModelCall(messages)
         max_tokens = max_tokens or self.max_tokens
 
         # 分离 system message
@@ -115,7 +117,7 @@ class AnthropicProvider(BaseProvider):
             max_tokens=max_tokens,
             **kwargs,
         )
-        return resp.content[0].text if resp.content else ""
+        return call.finish(resp.content[0].text if resp.content else "", getattr(resp, "usage", None))
 
     async def chat_stream(
         self,
@@ -127,6 +129,7 @@ class AnthropicProvider(BaseProvider):
         **kwargs,
     ) -> AsyncIterator[ChatDelta]:
         model = model or self.default_model
+        call = ModelCall(messages)
         max_tokens = max_tokens or self.max_tokens
 
         # 分离 system message
@@ -151,9 +154,15 @@ class AnthropicProvider(BaseProvider):
             **kwargs,
         ) as stream:
             async for chunk in stream:
-                if chunk.type == "content_block_delta" and chunk.delta.type == "text_delta":
+                if chunk.type == "message_start":
+                    call.report(getattr(chunk.message, "usage", None))
+                elif chunk.type == "message_delta":
+                    call.report(getattr(chunk, "usage", None))
+                elif chunk.type == "content_block_delta" and chunk.delta.type == "text_delta":
+                    call.text(chunk.delta.text)
                     yield ChatDelta(content=chunk.delta.text)
                 elif chunk.type == "message_stop":
+                    call.finish(usage=getattr(getattr(chunk, "message", None), "usage", None))
                     yield ChatDelta(content="", finish_reason="stop")
 
     def supports_function_calling(self) -> bool:

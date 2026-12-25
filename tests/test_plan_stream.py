@@ -149,3 +149,25 @@ async def test_manager_uses_stream_when_enabled(monkeypatch):
     out = await mgr._think_plan_json("p", SCHEMA)
     assert called.get("stream") is True
     assert out["tool_tasks"][0]["type"] == "t"
+
+
+async def test_metered_plan_reads_trailing_usage_after_json():
+    from types import SimpleNamespace
+    from llm_chat_skill.infra.token_usage import track_turn_usage, ModelCall, usage_snapshot
+
+    agent = _agent([])
+
+    async def source(messages):
+        call = ModelCall(messages)
+        yield '{"tool_tasks":[]}'
+        call.finish(usage={"prompt_tokens": 9, "completion_tokens": 3})
+
+    agent._stream = source
+
+    @track_turn_usage
+    async def run(host):
+        assert await agent.think_json_stream("hi", SCHEMA) == {"tool_tasks": []}
+        assert usage_snapshot()["source"] == "reported"
+        assert usage_snapshot()["total_tokens"] == 12
+
+    await run(SimpleNamespace())

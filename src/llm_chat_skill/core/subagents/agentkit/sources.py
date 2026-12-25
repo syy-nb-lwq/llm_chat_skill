@@ -113,6 +113,7 @@ class ContextBuilder:
         inputs: Optional[List[str]] = None,
         session_turns: int = 2,
         memory_limit: int = 3,
+        planner_supplies_catalog: bool = False,
     ) -> ContextBundle:
         """装配上下文包。返回带 `dropped` 记录的 `ContextBundle`。"""
         blocks: List[ContextBlock] = []
@@ -179,7 +180,7 @@ class ContextBuilder:
             ))
 
         # --- 6. tool（授权工具签名）---
-        tool_text = self._tool_block(allowed_tools)
+        tool_text = "" if planner_supplies_catalog else self._tool_block(allowed_tools)
         if tool_text:
             blocks.append(ContextBlock(
                 source=SOURCE_TOOL,
@@ -189,7 +190,7 @@ class ContextBuilder:
             ))
 
         # --- 7. workspace（已有文件）---
-        ws_text = self._workspace_block()
+        ws_text = "" if planner_supplies_catalog else self._workspace_block()
         if ws_text:
             blocks.append(ContextBlock(
                 source=SOURCE_WORKSPACE,

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 
 def main() -> None:
+    import os
+
     import uvicorn
 
     from llm_chat_skill.api.app import app
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host=os.getenv("LLM_CHAT_BIND_HOST", "127.0.0.1"), port=8000)
 
 
 if __name__ == "__main__":

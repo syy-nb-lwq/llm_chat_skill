@@ -202,6 +202,7 @@ async def shutdown(app):
         except asyncio.CancelledError:
             pass
 
+    await sessions.close_all()
     await stop_reflect_loop(app)
 
     from llm_chat_skill.tools.hub import get_tool_hub

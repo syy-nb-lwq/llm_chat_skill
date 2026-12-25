@@ -1,0 +1,101 @@
+[
+  {
+    "input": "把“候鸟沿海岸向南迁徙”压缩成六字标题。",
+    "expected": "text"
+  },
+  {
+    "input": "教我一套辨认云层的方法，直接讲给我听，不要存成技能。",
+    "expected": "text"
+  },
+  {
+    "input": "教我一种给陶器上釉的方法，我是第一次学。",
+    "expected": "text"
+  },
+  {
+    "input": "我想学怎样观察月相，请给初学者讲讲。",
+    "expected": "text"
+  },
+  {
+    "input": "把“删除技能”翻译成法语，只给译文。",
+    "expected": "text"
+  },
+  {
+    "input": "请把“再执行一次”改得更委婉些。",
+    "expected": "text"
+  },
+  {
+    "input": "解释一下文件夹和文件的区别，不要访问电脑。",
+    "expected": "text"
+  },
+  {
+    "input": "Convert 2 hours and 15 minutes to seconds. Answer with a number.",
+    "expected": "text"
+  },
+  {
+    "input": "帮我确认青岛海边现在适不适合放风筝。",
+    "expected": "plan"
+  },
+  {
+    "input": "我把乐谱传上来了，找出拍号变化的地方。",
+    "expected": "plan"
+  },
+  {
+    "input": "把展签里的拉丁名整理成一个可下载的清单。",
+    "expected": "plan"
+  },
+  {
+    "input": "记住我对香菜过敏。",
+    "expected": "plan"
+  },
+  {
+    "input": "能查下这趟渡轮今天停航了吗？",
+    "expected": "plan"
+  },
+  {
+    "input": "把刚才的清单再导出一次，这次只保留木管组。",
+    "expected": "plan",
+    "prior": "刚才已导出完整的乐器清单。"
+  },
+  {
+    "input": "停用名为“植物图鉴”的技能。",
+    "expected": "manage"
+  },
+  {
+    "input": "把“音标校对”这项技能切回上一个版本。",
+    "expected": "manage"
+  },
+  {
+    "input": "以后每次收到馆藏登记，先核对编号，再按年代归档。这是你今后要遵守的流程。",
+    "expected": "teach"
+  },
+  {
+    "input": "我来教你怎么做标本入库，第一步给样品编号，第二步拍照，以后都照这个做。",
+    "expected": "teach"
+  },
+  {
+    "input": "以后别叫我老师，叫我阿衡就行。",
+    "expected": "chitchat"
+  },
+  {
+    "input": "辛苦啦，晚安。",
+    "expected": "chitchat"
+  },
+  {
+    "input": "就照那个弄。",
+    "expected": "clarify"
+  },
+  {
+    "input": "还是原来那种吧。",
+    "expected": "clarify"
+  },
+  {
+    "input": "完全照刚才的参数再跑一遍。",
+    "expected": "retry",
+    "prior": "我已经完成了这批底片的扫描。"
+  },
+  {
+    "input": "上回我说要把什么打包？只回答名字。",
+    "expected": "text",
+    "prior": "你刚才说要打包陶笛。"
+  }
+]

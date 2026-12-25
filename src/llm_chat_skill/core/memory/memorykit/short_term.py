@@ -74,6 +74,8 @@ class ShortTermMemory:
         turn_id: str = "",
         tool_tasks: Optional[List[Dict]] = None,
         images: Optional[List[Dict]] = None,
+        usage: Optional[Dict] = None,
+        artifacts: Optional[List[Dict]] = None,
     ) -> int:
         """追加一条消息，返回会话内绝对序号 `seq`。
 
@@ -86,6 +88,8 @@ class ShortTermMemory:
             turn_id=turn_id,
             tool_tasks=tool_tasks,
             images=images,
+            usage=usage,
+            artifacts=artifacts,
         )
 
     async def rollup(self, context, *, session_id: str, logger=None) -> None:
@@ -105,8 +109,12 @@ class ShortTermMemory:
     def session_exists(self, session_id: str) -> bool:
         return self.store.session_exists(session_id)
 
-    def recent_messages(self, session_id: str, limit: int = 20) -> List[Any]:
-        return self.store.get_recent_messages(session_id, limit=limit)
+    def recent_messages(
+        self, session_id: str, limit: int = 20, from_seq: int = 0, before_seq: int = 0,
+    ) -> List[Any]:
+        return self.store.get_recent_messages(
+            session_id, limit=limit, from_seq=from_seq, before_seq=before_seq,
+        )
 
     def messages(self, session_id: str, limit: int = 0, from_seq: int = 0) -> List[Any]:
         """按时间顺序取消息（`limit=0` 表示全部）—— 给历史查看接口用。

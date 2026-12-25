@@ -5,6 +5,7 @@
 
 `ManagerAgent` 通过 mixin 继承这些方法，对外公共 API 完全不变。
 """
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from llm_chat_skill.agents.intents import intent_type_for_label
@@ -25,11 +26,26 @@ from llm_chat_skill.agents.prompts import (
     health_block,
     workspace_block,
 )
-from llm_chat_skill.agents.confirm import clip_head_tail
+from llm_chat_skill.agents.history_excerpt import history_lines
 from llm_chat_skill.core.runtime.context import Context
 from llm_chat_skill.core.policy.exception_policy import downgrade
 from llm_chat_skill.core.intents.llm_judge import IntentDecision
 from llm_chat_skill.skills.manager import Skill
+
+
+# 仅压缩已知内置工具。扩展工具缺少可靠的语义映射，始终保留说明。
+_TOOL_TOPICS = (
+    (r"文件|附件|表格|文档|读取|下载|导出|工作区|csv|xlsx?|pdf|docx?|pptx?",
+     "read_file read_document locate_document publish_artifact python_exec"),
+    (r"网页|链接|搜索|联网|网址|https?://|检索|查询", "web_search web_fetch"),
+    (r"天气|气温|下雨|预报", "weather_query"),
+    (r"子助手|智能体|委派|并行|回执|分工", "run_subagents resume_subagents subagent_status"),
+    (r"脚本|编程|代码|运行|执行|python|计算", "python_exec write_script list_scripts"),
+    (r"视频|影片|拼接", "video_probe video_concat publish_artifact"),
+    (r"记忆|忘记|忘掉", "forget_memory"),
+    (r"工具|能力|接口|修复", "create_tool list_created_tools report_capability_gap tool_health repair_tool"),
+)
+_KNOWN_TOOLS = {name for _, group in _TOOL_TOPICS for name in group.split()}
 
 
 class ManagerPlanningMixin:
@@ -57,7 +73,7 @@ class ManagerPlanningMixin:
             else []
         )
 
-    def _tool_signatures(self) -> str:
+    def _tool_signatures(self, *, descriptions_for: Optional[str] = None) -> str:
         """工具签名清单(名字 + 参数 + 一句说明)。
 
         **为什么不能只给名字**:planner 只看到 `web_fetch` 三个字,
@@ -69,12 +85,17 @@ class ManagerPlanningMixin:
 
         格式紧凑(`?` 表示可选),工具多时不至于挤爆上下文。
         """
+        details = descriptions_for is not None
+        query = descriptions_for or ""
+        relevant = {name for pattern, group in _TOOL_TOPICS
+                    if re.search(pattern, query, re.I) for name in group.split()}
+        relevant.update(name for name in _KNOWN_TOOLS if name in query.lower())
         try:
             from llm_chat_skill.tools.hub import get_tool_hub
 
             schemas = get_tool_hub().schemas()
         except Exception:
-            return ", ".join(self._available_tool_names())
+            return "" if details else ", ".join(self._available_tool_names())
 
         allow = _plan_allowed_tools.get()
         if allow is not None:
@@ -84,17 +105,22 @@ class ManagerPlanningMixin:
         lines = []
         for sch in schemas:
             try:
+                desc = (sch.description or "").strip().partition("\n")[0][:80]
+                if details:
+                    if sch.name in _KNOWN_TOOLS and (not relevant or sch.name in relevant) and desc:
+                        lines.append(f"{sch.name}: {desc}")
+                    continue
                 parts = []
                 for pm in sch.params:
                     mark = "" if getattr(pm, "required", True) else "?"
                     ptype = (getattr(pm, "type", "") or "string").replace("string", "str")
-                    parts.append(f"{pm.name}{mark}: {ptype}")
-                sig = ", ".join(parts) if parts else "无参数"
-                desc = (sch.description or "").strip().splitlines()[0][:80]
-                lines.append(f"- {sch.name}({sig}) — {desc}")
+                    parts.append(f"{pm.name}{mark}:{ptype}")
+                sig = ",".join(parts)
+                suffix = "" if sch.name in _KNOWN_TOOLS else f" — {desc}"
+                lines.append(f"- {sch.name}({sig}){suffix}")
             except Exception:
                 continue
-        return "\n".join(lines) if lines else ", ".join(self._available_tool_names())
+        return "\n".join(lines) if lines or details else ", ".join(self._available_tool_names())
 
     @property
     def plan_schema(self) -> Dict:
@@ -142,12 +168,16 @@ class ManagerPlanningMixin:
         _catalog, detail = self._format_skills_parts(
             self._allowed_skills(), query=query
         )
-        return build_plan_tail(
+        tail = build_plan_tail(
             skill_detail=detail,
             workspace=workspace_block(),
             health=health_block(),
             facts=facts_block(),
         )
+        descriptions = self._tool_signatures(descriptions_for=query)
+        if descriptions:
+            tail = f"{tail}\n【工具说明补充】\n{descriptions}".strip()
+        return tail
 
     async def _llm_plan(
         self,
@@ -422,7 +452,13 @@ class ManagerPlanningMixin:
         self.logger.info("Manager", f"规划工具: {len(tool_tasks)} 个")
 
         # LLM 判断的重试意图
-        is_retry = llm_plan.get("is_retry", False)
+        is_retry = (
+            llm_plan.get("is_retry") is True
+            and intent_hint is not None
+            and intent_hint.label.value == "retry"
+            and intent_hint.confidence >= self._l1_threshold
+            and not intent_hint.needs_clarify
+        )
         if is_retry:
             self.logger.info("Manager", "L2 判断: 重试意图")
 
@@ -480,7 +516,7 @@ class ManagerPlanningMixin:
         # 但有一种情况要进 L3 澄清:**L1 判别时就不确定**(conf < τ₁),
         # 规划层也没找出任何可执行的动作 —— 这时"硬答"就是猜,
         # 不如问一句(docs/12 §2.5)。
-        if uncertain and decision_is_clarify(intent_hint):
+        if (uncertain and decision_is_clarify(intent_hint)) or (intent_hint and intent_hint.needs_clarify):
             return PlanResult(
                 intent=IntentType.CLARIFY,
                 intent_detail=plan_detail or "意图不明且规划不出动作,需要澄清",
@@ -495,7 +531,7 @@ class ManagerPlanningMixin:
         return PlanResult(
             intent=(
                 intent_type_for_label(intent_hint.label)
-                if intent_hint
+                if intent_hint and intent_hint.label.value not in ("teach", "retry", "manage")
                 else IntentType.TASK
             ),
             intent_detail=plan_detail or "无需调用工具,直接回答",
@@ -571,17 +607,7 @@ class ManagerPlanningMixin:
             return "\n".join(lines)
         lines.append("以下是此前的对话历史(用户/助手),可能与本次任务相关:")
         window = prior[-6:]
-        for idx, m in enumerate(window):
-            role = "用户" if m["role"] == "user" else "助手"
-            content = (m["content"] or "").strip()
-            # 最近一条助手消息保留**头尾** —— 待确认的方案写在结尾，
-            # 只留头部就等于把方案裁掉了（2026-12-04 实机）。
-            is_last_assistant = idx == len(window) - 1 and m["role"] == "assistant"
-            if is_last_assistant:
-                content = clip_head_tail(content, 500)
-            elif len(content) > 500:
-                content = content[:500] + "..."
-            lines.append(f"- {role}: {content}")
+        lines.extend(history_lines(window, user_input, 500))
         lines.append("")
         lines.append(f"本次用户输入: {user_input}")
         lines.append("请结合对话历史与已判定的意图,规划需要调用的工具。")
@@ -627,7 +653,7 @@ class ManagerPlanningMixin:
         if intent_hint is None:
             return ""
         lines = [
-            "【已判定的意图】(上游判别层给出,请直接据此规划,不要重新判断意图)",
+            "【已判定的意图】(上游分析，不能替代用户授权)",
             f"- 标签: {intent_hint.label.value}",
             f"- 置信度: {intent_hint.confidence:.2f}",
         ]
@@ -641,7 +667,7 @@ class ManagerPlanningMixin:
                 lines.append(f"- 已提取的信息: {slot_text}")
         if intent_hint.confidence < _l1_threshold():
             lines.append(
-                "- 注意: 置信度偏低,如果拿不准,宁可多调一次工具,也不要漏答"
+                "- 注意: 置信度偏低，此标签仅供参考。按原请求核对目标，缺少关键条件时先澄清，不能据此执行外部操作。"
             )
         return "\n".join(lines)
 

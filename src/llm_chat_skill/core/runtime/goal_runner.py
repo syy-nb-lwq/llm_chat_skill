@@ -47,6 +47,7 @@ while round <= max_rounds:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass, field
@@ -60,7 +61,8 @@ from llm_chat_skill.core.runtime.events import (
 )
 from llm_chat_skill.infra.logger import get_logger
 from llm_chat_skill.core.policy.exception_policy import downgrade
-from llm_chat_skill.core.runtime.step_ledger import StepLedger
+from llm_chat_skill.core.runtime.step_ledger import StepLedger, use_ledger
+from llm_chat_skill.core.runtime.turn_events import send_event
 
 
 #: 停止原因（docs/28 §4.4：封闭枚举，旧名保留为别名）
@@ -76,6 +78,9 @@ STOP_FUSE_TRIPPED = "fuse_tripped"
 STOP_CLARIFY = "clarify"
 STOP_DISABLED = "loop_disabled"
 STOP_ERROR = "error"
+STOP_FAILED = "failed"
+STOP_PARTIAL = "partial"
+STOP_WAITING_USER = "waiting_user"
 
 #: 停止原因 → 给用户看的说法
 STOP_MESSAGES = {
@@ -89,6 +94,9 @@ STOP_MESSAGES = {
     STOP_CLARIFY: "中途发现缺关键信息，需要你补充",
     STOP_DISABLED: "目标循环未启用",
     STOP_ERROR: "循环过程中出错",
+    STOP_FAILED: "工具执行失败或结果不完整，目标尚未达成",
+    STOP_PARTIAL: "只完成了部分任务，还有工具失败或未返回结果",
+    STOP_WAITING_USER: "等待你确认下一步",
 }
 
 
@@ -142,7 +150,6 @@ PREPARATORY_TOOLS = {
     "write_script",
     "list_scripts",
     "list_created_tools",
-    "subagent_status",
 }
 
 #: 只读工具 —— 只产生"看到了什么"，不改变磁盘。
@@ -151,7 +158,7 @@ PREPARATORY_TOOLS = {
 #: "读几个文件再回答"，把它判成"没做完"会让每轮问答都多跑一轮甚至撞上
 #: `max_rounds`。它们只在**连续只读**时才是有意义的信号（见 `READ_ONLY_NOTE`）。
 READ_ONLY_TOOLS = {
-    "read_file", "read_text_file", "read_multiple_files", "read_document",
+    "subagent_status", "read_file", "read_text_file", "read_multiple_files", "read_document",
     "locate_document", "list_directory", "directory_tree",
     "list_allowed_directories", "list_scripts", "list_created_tools",
     "search_files", "list_directory_with_sizes", "get_file_info",
@@ -294,22 +301,25 @@ def summarize_results(tool_results: Dict[str, Any], max_chars_per_tool: int = 60
     return "\n".join(lines)
 
 
-def merge_results(target: Dict[str, Any], new: Dict[str, Any]) -> None:
-    """把新一轮结果并进总结果（同 id 覆盖，避免 id 冲突丢数据）。"""
-    for k, v in (new or {}).items():
-        key = k
-        n = 2
-        while key in target and target[key] is not v:
-            key = f"{k}#{n}"
-            n += 1
-        target[key] = v
+def unique_result_key(used, task_id: str) -> str:
+    """执行记录和任务规格共用同一套跨轮次编号。"""
+    key, n = task_id, 2
+    while key in used:
+        key = f"{task_id}#{n}"
+        n += 1
+    return key
 
+
+def merge_results(target: Dict[str, Any], new: Dict[str, Any]) -> None:
+    """同名任务保留每轮结果。"""
+    for key, item in (new or {}).items():
+        target[unique_result_key(target, key)] = item
 
 
 #: 收敛引擎的终止原因 → 目标循环的对外说法（docs/28 §4.4 映射表）
 _REASON_MAP = {
     "accepted": STOP_GOAL_DONE,
-    "partial": STOP_BUDGET_EXHAUSTED,
+    "partial": STOP_PARTIAL,
     "budget_exhausted": STOP_MAX_ROUNDS,
     "no_progress": STOP_NO_PROGRESS,
     "stuck": STOP_STUCK,
@@ -317,6 +327,22 @@ _REASON_MAP = {
     "fuse_tripped": STOP_FUSE_TRIPPED,
     "cancelled": STOP_CLARIFY,
 }
+
+
+class _GoalStop(Exception):
+    """跨普通循环和断言循环传递执行前的停止原因。"""
+
+
+def _failed(tasks, results) -> bool:
+    return len(tasks) > len(results) or any(
+        not getattr(r, "success", False) for r in (results or {}).values()
+    )
+
+
+def _failure_reason(result: GoalResult) -> str:
+    if any(getattr(r, "success", False) for r in result.tool_results.values()):
+        return STOP_PARTIAL
+    return STOP_FAILED
 
 
 async def _run_with_checks(
@@ -329,7 +355,7 @@ async def _run_with_checks(
     ledger: StepLedger,
     max_cycles: int,
     is_clarify: Optional[Callable[[Any], bool]],
-    started: float,
+    result: GoalResult,
 ) -> GoalResult:
     """断言驱动的主链循环（docs/28 §4 / §5.1）。
 
@@ -337,21 +363,20 @@ async def _run_with_checks(
     """
     from llm_chat_skill.core.runtime.convergence import AttemptPolicy, run_attempt
 
-    result = GoalResult()
     findings_parts: List[str] = []
+    last_failed = False
 
     async def _emit(event: str, payload: dict) -> None:
         if emit is None:
             return
         try:
-            await emit(event, payload)
+            await send_event(emit, event, payload)
         except Exception as exc:
             downgrade(exc, where='core/goal_runner.py')
 
     if is_clarify is not None and is_clarify(first_plan):
         result.stop_reason = STOP_CLARIFY
         result.rounds = 0
-        result.elapsed_ms = (time.perf_counter() - started) * 1000
         result.round_log.append({"round": 0, "stop": STOP_CLARIFY})
         return result
 
@@ -361,8 +386,11 @@ async def _run_with_checks(
         return await plan_fn("\n".join(findings_parts[-1:]).strip())
 
     async def _exec(plan) -> Dict[str, Any]:
+        nonlocal last_failed
+        result.rounds += 1
+        last_failed = True
         results = await execute_fn(plan)
-        merge_results(result.tool_results, results)
+        last_failed = _failed(getattr(plan, "tool_tasks", None) or [], results)
         text = summarize_results(results)
         if text:
             findings_parts.append(text)
@@ -390,18 +418,14 @@ async def _run_with_checks(
 
     result.rounds = outcome.cycles
     result.stop_reason = _REASON_MAP.get(outcome.stop_reason, STOP_ERROR)
+    if result.completed and last_failed:
+        result.stop_reason = _failure_reason(result)
     result.findings = "\n".join(findings_parts).strip()
-    result.elapsed_ms = (time.perf_counter() - started) * 1000
     result.round_log.append({
         "round": outcome.cycles,
         "stop": result.stop_reason,
         "detail": outcome.reason_text(),
         "checks": outcome.failed_checks(),
-    })
-    await _emit(EV_GOAL_STOP, {
-        "reason": result.stop_reason,
-        "detail": outcome.reason_text(),
-        "rounds": result.rounds,
     })
     return result
 
@@ -418,6 +442,7 @@ async def run_goal_loop(
     is_clarify: Optional[Callable[[Any], bool]] = None,
     max_steps: int = 0,
     checks: Sequence[Any] = (),
+    budget_node=None,
 ) -> GoalResult:
     """跑目标循环。
 
@@ -433,7 +458,6 @@ async def run_goal_loop(
         max_steps: 步数预算（0 = 不限）。给了就按步算，不再按轮算
         checks: 机器可判的验收断言。非空时走断言驱动（docs/28 §4）
     """
-    logger = get_logger()
     started = time.perf_counter()
     result = GoalResult()
     ledger = StepLedger(
@@ -442,77 +466,128 @@ async def run_goal_loop(
         max_cycles_fuse=max(1, int(max_rounds)),
     )
 
-    # 有断言 → 走统一收敛引擎（主链与子智能体同一份判定逻辑，I11）
+    if budget_node is not None:
+        ledger.bind_tree(budget_node)
+
+    async def _plan(prior):
+        if not ledger.can_start(tools=False):
+            raise _GoalStop(STOP_MAX_ROUNDS)
+        ledger.record_llm("planner")
+        return await plan_fn(prior)
+
+    async def _execute(plan):
+        if getattr(plan, "decision_request", None):
+            raise _GoalStop(STOP_WAITING_USER)
+        if is_clarify is not None and is_clarify(plan):
+            raise _GoalStop(STOP_CLARIFY)
+        tasks = getattr(plan, "tool_tasks", None) or []
+        if tasks and not ledger.can_start(len(tasks)):
+            raise _GoalStop(STOP_MAX_ROUNDS)
+        before = ledger.tool_steps
+        with use_ledger(ledger):
+            results = await execute_fn(plan) or {}
+        if getattr(plan, "decision_request", None):
+            raise _GoalStop(STOP_WAITING_USER)
+        merge_results(result.tool_results, results)
+        if any((getattr(r, "meta", None) or {}).get("budget_exhausted") for r in results.values()):
+            raise _GoalStop(STOP_MAX_ROUNDS)
+        # 自定义执行器可能不接入账本。内置执行器已经按真实尝试次数计费。
+        if ledger.tool_steps == before:
+            for key, item in results.items():
+                if (getattr(item, "meta", None) or {}).get("attempts") == 0:
+                    continue
+                if not ledger.can_start():
+                    raise _GoalStop(STOP_MAX_ROUNDS)
+                ledger.record_tool(str(key), ok=bool(getattr(item, "success", False)))
+        return results
+
+    try:
+        loop = _drive_goal(
+            first_plan=first_plan, plan_fn=_plan, execute_fn=_execute,
+            emit=emit, checks=checks, ledger=ledger, result=result,
+            max_rounds=max_rounds, is_clarify=is_clarify, enabled=enabled,
+        )
+        if budget_s and budget_s > 0:
+            await asyncio.wait_for(loop, timeout=budget_s)
+        else:
+            await loop
+    except _GoalStop as exc:
+        result.stop_reason = str(exc)
+    except asyncio.TimeoutError:
+        result.stop_reason = STOP_BUDGET
+    if not result.round_log or result.round_log[-1].get("stop") != result.stop_reason:
+        result.round_log.append({"round": result.rounds, "stop": result.stop_reason})
+    if not result.findings:
+        result.findings = summarize_results(result.tool_results)
+    result.steps = ledger.total_steps
+    result.elapsed_ms = (time.perf_counter() - started) * 1000
+    if emit:
+        try:
+            await send_event(emit, EV_GOAL_STOP, {**result.to_dict(), "reason": result.stop_reason})
+        except (RuntimeError, OSError, TypeError, ValueError) as exc:
+            downgrade(exc, where="core/goal_runner.py::stop")
+    return result
+
+
+async def _drive_goal(
+    *, first_plan, plan_fn, execute_fn, emit, checks, ledger: StepLedger,
+    result: GoalResult, max_rounds: int, is_clarify, enabled: bool,
+) -> GoalResult:
+    logger = get_logger()
     if checks and enabled:
         return await _run_with_checks(
             first_plan=first_plan, plan_fn=plan_fn, execute_fn=execute_fn,
             emit=emit, checks=checks, ledger=ledger,
-            max_cycles=max_rounds, is_clarify=is_clarify, started=started,
+            max_cycles=max_rounds, is_clarify=is_clarify, result=result,
         )
 
     async def _emit(event: str, payload: dict) -> None:
         if emit is None:
             return
         try:
-            await emit(event, payload)
+            await send_event(emit, event, payload)
         except Exception as exc:
             downgrade(exc, where='core/goal_runner.py')
-    if not enabled:
-        result.stop_reason = STOP_DISABLED
-        try:
-            results = await execute_fn(first_plan)
-        except Exception as exc:
-            result.stop_reason = STOP_ERROR
-            logger.warning("GoalLoop", f"执行失败: {exc}")
-            results = {}
-        merge_results(result.tool_results, results)
-        result.rounds = 1
-        result.findings = summarize_results(results)
-        result.elapsed_ms = (time.perf_counter() - started) * 1000
-        result.round_log.append({"round": 1, "stop": STOP_DISABLED})
-        return result
-
     plan = first_plan
     last_sig: Optional[str] = None
     last_findings = ""
     read_only_streak = 0
     prior_findings = ""
+    failed_last_round = False
     retried_failed = False  # 工具失败后最多自动重规划一次，防打转
 
     for round_no in range(1, max(1, int(max_rounds)) + 1):
         result.rounds = round_no
-        # 步数/时长预算：撞上就收尾，别把预算烧在下一轮规划上
-        if ledger.exhausted:
-            result.stop_reason = STOP_MAX_ROUNDS
-            result.round_log.append({
-                "round": round_no, "stop": STOP_MAX_ROUNDS,
-                "steps": ledger.steps_used,
-            })
-            logger.info("GoalLoop", f"预算用尽（{ledger.steps_used} 步），停止")
-            break
         await _emit(EV_GOAL_ROUND, {
             "round": round_no,
             "max_rounds": max_rounds,
             "plan_detail": getattr(plan, "intent_detail", "") or "",
         })
 
-        # 第 2 轮起每轮都重规划一次 —— 记账（1 次 LLM 调用 + 若干工具步）
-        if round_no > 1:
-            ledger.record_llm("planner")
-
         try:
             results = await execute_fn(plan)
+        except _GoalStop:
+            raise
         except Exception as exc:
             logger.warning("GoalLoop", f"第 {round_no} 轮执行失败: {exc}")
             result.stop_reason = STOP_ERROR
             break
 
         ledger.cycle_done()
-        for tool_name in (results or {}):
-            ledger.record_tool(str(tool_name))
+        tasks = list(getattr(plan, "tool_tasks", []) or [])
+        if not enabled:
+            result.stop_reason = _failure_reason(result) if _failed(tasks, results) else STOP_DISABLED
+            break
 
-        merge_results(result.tool_results, results)
         round_findings = summarize_results(results)
+
+        if not tasks and not results and failed_last_round:
+            result.stop_reason = _failure_reason(result)
+            break
+        failed_last_round = _failed(tasks, results)
+        if failed_last_round and (retried_failed or round_no >= max_rounds):
+            result.stop_reason = _failure_reason(result)
+            break
 
         # 无进展检测：**同一件事**再做一遍，而且拿到的东西和上一轮一样 → 停下。
         #
@@ -537,8 +612,6 @@ async def run_goal_loop(
 
         # --- 是否继续 ---
         goal_done = bool(getattr(plan, "goal_done", True))
-        tasks = list(getattr(plan, "tool_tasks", []) or [])
-
         # 连续只读计数：只读轮本身合法（问答型任务就这样），但**连着两轮都只读**
         # 且模型还说"没做完"，那多半是在原地勘察 —— 下一轮规划要强制落盘。
         if tasks and is_read_only_round(tasks):
@@ -565,25 +638,19 @@ async def run_goal_loop(
         # 而不是把"要不要再试一次"推给用户（2026-12-23 实机探查）。
         failed_tools = [
             name for name, r in (results or {}).items()
-            if not getattr(r, "success", True)
+            if not getattr(r, "success", False)
         ]
-        if goal_done and failed_tools and not retried_failed and round_no < max_rounds:
+        if len(tasks) > len(results):
+            failed_tools.append("缺少执行结果")
+        remaining = (getattr(plan, "remaining_note", "") or "").strip()
+        if goal_done and failed_tools:
             goal_done = False
             retried_failed = True
             prior_findings = (
                 prior_findings + "\n本轮失败的工具：" + "、".join(failed_tools)
                 + "。请依据失败原因修正参数或换路径，不要直接让用户重试。"
             ).strip()
-            await _emit(EV_GOAL_CONTINUE, {
-                "round": round_no,
-                "next_round": round_no + 1,
-                "remaining": f"本轮工具失败（{'、'.join(failed_tools)}），自动重规划一次",
-            })
-            result.round_log.append({
-                "round": round_no,
-                "stop": "",
-                "remaining": "工具失败，自动重规划一次",
-            })
+            remaining = f"本轮工具失败（{'、'.join(failed_tools)}），自动重规划一次"
 
         if goal_done or not tasks:
             result.stop_reason = STOP_GOAL_DONE
@@ -593,13 +660,11 @@ async def run_goal_loop(
             result.stop_reason = STOP_MAX_ROUNDS
             result.round_log.append({"round": round_no, "stop": STOP_MAX_ROUNDS})
             break
-        if (time.perf_counter() - started) > budget_s:
-            result.stop_reason = STOP_BUDGET
-            result.round_log.append({"round": round_no, "stop": STOP_BUDGET})
+        if not ledger.can_start(tools=False):
+            result.stop_reason = STOP_MAX_ROUNDS
             break
 
         # 还没完 → 带着已知结果再规划一轮
-        remaining = (getattr(plan, "remaining_note", "") or "").strip()
         await _emit(EV_GOAL_CONTINUE, {
             "round": round_no,
             "next_round": round_no + 1,
@@ -619,6 +684,8 @@ async def run_goal_loop(
             if note:
                 findings_for_planner = (prior_findings + "\n\n" + note).strip()
             plan = await plan_fn(findings_for_planner)
+        except _GoalStop:
+            raise
         except Exception as exc:
             logger.warning("GoalLoop", f"第 {round_no + 1} 轮规划失败: {exc}")
             result.stop_reason = STOP_ERROR
@@ -629,7 +696,4 @@ async def run_goal_loop(
             break
 
     result.findings = prior_findings
-    result.steps = ledger.steps_used
-    result.elapsed_ms = (time.perf_counter() - started) * 1000
-    await _emit(EV_GOAL_STOP, result.to_dict())
     return result

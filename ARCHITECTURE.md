@@ -88,7 +88,7 @@ skills ✗→ api / agents
 6. 初始化长期记忆的 embedding（未配 `EMBEDDING_PROVIDER` 时明确降级为 FTS-only）
 
 `api/app.py` 的 `_lifespan` 另外调用 `websocket.register_handlers()`（幂等，只注册一次
-`ALL_TOPICS` 订阅）。关闭阶段停止 GC、ReflectLoop，并 `ToolHub.disconnect_all()`。
+`ALL_TOPICS` 订阅）。关闭阶段停止 GC，等待会话队列排空（最多 10 秒），收尾后台任务，再停止 ReflectLoop 并 `ToolHub.disconnect_all()`。
 
 ### 3.2 一轮对话
 
@@ -98,11 +98,11 @@ Vue 前端 (frontend/src/websocket.js)
   │           feedback/<conn_id> · ping/<conn_id>
   ▼
 api/websocket.py::dispatcher        ← 只投递，不 await 整轮（ping 走快通道）
-  │ DeltaCoalescer 合并流式增量（320 字 / 0.12s）
+  │ DeltaCoalescer 首段直发，后续合并流式增量（320 字 / 0.12s）
   ▼
-core/runtime/session.py::Session.submit()   ← 每 Session 单队列 + 单 worker，串行执行
+core/runtime/session_runtime.py::Session.submit()   ← 每 Session 单队列 + 单 worker，串行执行
   ▼
-core/runtime/agent.py::Agent.handle()       ← 52 行骨架，跨 stage 状态在 TurnContext
+core/runtime/agent.py::Agent.handle()       ← 轮次编排，跨 stage 状态在 TurnContext
   ├─ _begin_turn      身份 / ExecContext / 工作记忆 / 画像 / 能力清单 / trace / 纠正检测
   ├─ _plan_turn       ManagerAgent：L0 守卫 → L1 闭集判别 → L2 规划 / L3 澄清
   ├─ 分流              CLARIFY → 澄清；快捷意图（闲聊 / 教导 / 重试 / 确认）→ 直接回答
@@ -112,7 +112,7 @@ core/runtime/agent.py::Agent.handle()       ← 52 行骨架，跨 stage 状态�
   └─ _end_turn        还原 ExecContext、drain 事件、收 trace、工作记忆收尾（失败取证落盘）
 ```
 
-`Agent` 由四个 mixin 组合，主文件保持编排骨架：
+`Agent` 由五个 mixin 组合，主文件保持编排骨架：
 
 | 模块 | 承担 |
 |---|---|
@@ -121,6 +121,24 @@ core/runtime/agent.py::Agent.handle()       ← 52 行骨架，跨 stage 状态�
 | `core/runtime/agent_intents.py` | `QuickIntentMixin`：快捷意图分流 |
 | `core/runtime/agent_memory.py` | `MemoryPersistenceMixin`：画像写入、短期记忆落库 |
 | `core/runtime/agent_feedback.py` | `FeedbackMixin`：显式/隐式纠正与重评 |
+| `core/runtime/agent_decisions.py` | `DecisionMixin` 负责确认、取消、过期响应和动作范围检查 |
+
+#### 一轮对话的用量和进度
+
+`Agent.handle` 保持字符串返回值，程序调用方可在返回后读取 `agent.last_usage`。WebSocket 的 `message_final.payload.usage` 与历史接口助手消息的 `usage` 字段使用相同格式。旧消息没有用量时不展示数字。SQLite 启动时为 `session_messages` 补充 `usage_json` 列，随消息事务保存。
+
+| 字段 | 含义 |
+|---|---|
+| `input_tokens` / `output_tokens` / `total_tokens` | 本轮输入、输出及合计。模型有总数时优先使用总数 |
+| `calls` | 本轮前台模型请求次数，包括规划、子任务、回答，排除后台画像、评价、技能提炼与修复 |
+| `source` | `reported` 厂商报告，`mixed` 部分估算，`estimated` 全部估算，`partial` 请求未完整结束，`none` 未调用模型 |
+| `estimated_calls` / `incomplete_calls` | 含估算的请求数、未完整结束的请求数 |
+
+`infra/token_usage.py` 用 ContextVar 隔离并发轮次。模型未提供用量时按文本长度粗估，无法覆盖图片、隐含生成内容或服务端计费规则。统计仅供观察。适配器读取 [OpenAI 最后的用量帧](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Anthropic 累计输出](https://platform.claude.com/docs/en/build-with-claude/streaming)与[缓存输入](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)、[Ollama 的提示词与生成计数](https://docs.ollama.com/api/chat)。
+
+执行期间，`TurnEvents` 按顺序发送进度和回答，慢连接下流式生产者会等待发送。前端 `turnProgress.js` 按轮次和任务 ID 归并事件。进度条表示当前批次已返回结果的任务数，失败也计为已返回。重试单独提示。每条回答可展开查看本次页面会话的过程记录，刷新只恢复消息与用量。
+
+目标循环的步数预算涵盖重规划和实际工具尝试，启用预算树时包含子任务消耗。初次规划、最终回答和后台任务不计入这个步数限制。取消会等待本地异步子任务收尾，已送达外部服务的操作和运行中的同步线程可能继续执行。
 
 **执行标识**：每次 `handle()` 创建 `IdentityContext`（`core/runtime/identity.py`）生成唯一
 `execution_id` 与 `turn_id`，`trace_id == execution_id`；`ExecContext`（contextvar）传递
@@ -129,7 +147,7 @@ core/runtime/agent.py::Agent.handle()       ← 52 行骨架，跨 stage 状态�
 
 ### 3.3 会话与 WebSocket 协议
 
-- `conn_id` 是客户端自带的 topic 路由句柄（`localStorage['skill_agent_client_id']`），**不是身份**；
+- `conn_id` 是客户端自带的 topic 路由句柄（每条 WebSocket 连接独立生成），**不是身份**；
 - `init` 时服务端签发 `client_id` / `session_id`；`session_id` 存
   `localStorage['skill_agent_session']`，重连带回以恢复会话内容；
 - `SessionManager` 维护 `conn_id → client_id` 与 `session_id → Session`：同会话重连复用同一个
@@ -137,8 +155,14 @@ core/runtime/agent.py::Agent.handle()       ← 52 行骨架，跨 stage 状态�
 - `chat` / `reset` / `feedback` 都投递到 `Session` 的单队列里串行执行（`Agent.handle()` 依赖
   可变实例状态，两轮交叉会串台）；一个 `Session` 可被多条连接引用，GC 只摘引用，最后一个
   引用消失才 dispose；
+- `connection_manager.py` 保存身份索引，旧身份过期只移除仍属于它的连接映射。
+  `session_runtime.py` 负责串行执行，每个会话最多排队 8 项。`cancel` 只停止当前身份的聊天。
+  `session_service.py` 协调会话获取和删除。删除时先解绑并关闭所有共享运行实例，
+  再删除会话记录、待归纳窗口与上传文件。已提取的长期记忆仍按独立的记忆管理规则处理。
+- 恢复接口 `/api/session/messages` 默认返回 reset 后最近 200 条消息，按时间正序展示。
+  使用响应中的 `next_before_seq` 作为下一页的 `before_seq` 请求更早记录。
 - 事件名唯一真相：`core/runtime/events.py` → `scripts/gen_events_js.py` 生成
-  `frontend/src/events.js`；25 个 `STREAM_EVENTS` 推前端，11 个 `AUDIT_EVENTS` 只落
+  `frontend/src/events.js`；`STREAM_EVENTS` 推前端，`AUDIT_EVENTS` 只落
   `memory/audit/`；`tests/test_event_contract.py` 与 `--check` 守住四道契约；
 - WS 握手与 CORS 共用 `api/middleware/origin_guard.py` 白名单（默认含前端 8888 端口）；
   服务端事件推送是请求/响应式，`PUSH_TIMEOUT=10s` 兜底客户端不回 ACK 的情况。

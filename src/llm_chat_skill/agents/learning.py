@@ -5,10 +5,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from llm_chat_skill.core.runtime.step_ledger import current_ledger
+from llm_chat_skill.infra.async_tasks import cancel_and_join
 from llm_chat_skill.infra.logger import get_logger, redact_secrets
 from llm_chat_skill.tools.base import ToolResult
 from llm_chat_skill.core.runtime.events import (
-    EV_ERROR,
+    EV_THINKING,
     EV_TOOL_CALL,
     EV_TOOL_ERROR,
     EV_TOOL_RESULT,
@@ -174,7 +176,7 @@ class LearningAgent:
         """
         tool_info = self.hub.get_tool(tool_type)
         if not tool_info:
-            return ToolResult(success=False, error=f"工具不存在: {tool_type}")
+            return ToolResult(success=False, error=f"工具不存在: {tool_type}", meta={"attempts": 0, "tool": tool_type})
 
         # 参数拷贝,避免污染调用方
         local_params = dict(params) if params else {}
@@ -200,8 +202,20 @@ class LearningAgent:
         attempts = max(1, retry + 1)
         last_err = "unknown"
         started = time.perf_counter()
+        ledger = current_ledger()
         for attempt in range(1, attempts + 1):
+            if ledger is not None and not ledger.can_start():
+                result = self._budget_failure(tool_type, task_id, attempt - 1)
+                if on_event:
+                    await on_event(EV_TOOL_ERROR, {
+                        "task_id": task_id or tool_type, "tool": tool_type, "error": result.error,
+                    })
+                return result
+            # 检查和记账之间没有 await，并发 DAG 节点不能抢占同一个剩余名额。
+            record = ledger.record_tool(tool_type, ok=False) if ledger is not None else None
             result = await _run_once()
+            if record is not None:
+                record.ok = result.success
             if result.success:
                 # 把重试次数/耗时/超时等写入 meta,供 ExecutionCritic 评估
                 result.meta = self._build_meta(
@@ -222,7 +236,12 @@ class LearningAgent:
                     })
                 return result
             last_err = result.error
-            if attempt < attempts:
+            if attempt < attempts and (ledger is None or ledger.can_start()):
+                if on_event:
+                    await on_event(EV_THINKING, {
+                        "stage": "tool_retry", "tool": tool_type,
+                        "task_id": task_id, "attempt": attempt + 1, "max_attempts": attempts,
+                    })
                 self.logger.warning("Learning", f"{tool_type} 第 {attempt} 次失败: {last_err},重试")
 
         elapsed_ms = (time.perf_counter() - started) * 1000
@@ -247,6 +266,14 @@ class LearningAgent:
                 "error": last_err,
             })
         return result
+
+    @staticmethod
+    def _budget_failure(tool: str, task_id: Optional[str], attempts: int = 0) -> ToolResult:
+        return ToolResult(
+            success=False, error="执行预算不足，已停止调用工具",
+            meta={"budget_exhausted": True, "tool": tool, "task_id": task_id,
+                  "attempts": attempts, "retry_count": max(0, attempts - 1)},
+        )
 
     @staticmethod
     def _build_meta(
@@ -296,10 +323,14 @@ class LearningAgent:
         if not tasks:
             return {}
 
+        ledger = current_ledger()
+        if ledger is not None and not ledger.can_start(len(tasks)):
+            return {t.id: self._budget_failure(t.type, t.id) for t in tasks}
+
         if _has_cycle(tasks):
             self.logger.error("Learning", "DAG 存在循环依赖")
             if on_event:
-                await on_event(EV_ERROR, {"message": "DAG 存在循环依赖"})
+                await on_event(EV_TOOL_ERROR, {"tool": "dag", "error": "DAG 存在循环依赖"})
             return {}
 
         # 校验依赖完整性:找不到的依赖视为错误,不进入 pending
@@ -312,7 +343,7 @@ class LearningAgent:
                 # 不能只是从 pending 里删掉：调用方（回答层 / critic / 重试）
                 # 需要看到这个任务"被跳过"，而不是"从未存在"。
                 error = f"skipped: 依赖不存在 {missing}"
-                results[t.id] = ToolResult(success=False, error=error)
+                results[t.id] = ToolResult(success=False, error=error, meta={"attempts": 0, "tool": t.type})
                 if on_event:
                     await on_event(EV_TOOL_ERROR, {
                         "task_id": t.id,
@@ -343,75 +374,79 @@ class LearningAgent:
                     allowed.add(d)
             fallback_allow[t.id] = allowed
 
-        while pending or running:
-            # 找出可启动的任务:依赖都完成 + 失败依赖在 allowed 集合里
-            for task_id, task in list(pending.items()):
-                deps_ok = True
-                for d in task.depends_on:
-                    r = results.get(d)
-                    if r is None:
-                        deps_ok = False
-                        break
-                    if not r.success and d not in fallback_allow[task_id]:
-                        deps_ok = False
-                        break
-                if deps_ok:
-                    # 解析参数变量
-                    # 必须传 user_input —— 否则 ${user_input.xxx} 占位符会被
-                    # _resolve_value 当成"无 user_input"解析成空串，工具拿空参数执行。
-                    resolved = resolve_params(task.params, results, user_input)
-                    del pending[task_id]
-                    if on_event:
-                        await on_event(EV_TOOL_CALL, {
-                            "task_id": task.id,
-                            "tool": task.type,
-                            "params": resolved,
-                            "depends_on": task.depends_on,
-                            "parallel_group": task.parallel_group,
-                        })
-                    coro = self.execute_tool(
-                        task.type,
-                        resolved,
-                        emit,
-                        task_id=task.id,
-                        retry=task.retry,
-                        timeout_s=task.timeout_s,
-                        fallback_to=task.fallback_to,
-                    )
-                    running[task_id] = asyncio.create_task(coro)
-
-            if not running and pending:
-                # 剩余任务因依赖失败而卡住 → 标记为 skipped
-                for task_id in list(pending.keys()):
-                    task = pending[task_id]
-                    skipped = ToolResult(
-                        success=False,
-                        error="skipped due to upstream failure",
-                    )
-                    results[task_id] = skipped
-                    if on_event:
-                        await on_event(EV_TOOL_ERROR, {
-                            "task_id": task_id,
-                            "tool": task.type,
-                            "error": "skipped due to upstream failure",
-                        })
-                    del pending[task_id]
-                break
-
-            if running:
-                done, _ = await asyncio.wait(
-                    running.values(),
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for finished in done:
-                    for task_id, task_obj in list(running.items()):
-                        if task_obj is finished:
-                            try:
-                                results[task_id] = await task_obj
-                            except Exception as e:
-                                results[task_id] = ToolResult(success=False, error=str(e))
-                            del running[task_id]
+        try:
+            while pending or running:
+                # 找出可启动的任务:依赖都完成 + 失败依赖在 allowed 集合里
+                for task_id, task in list(pending.items()):
+                    deps_ok = True
+                    for d in task.depends_on:
+                        r = results.get(d)
+                        if r is None:
+                            deps_ok = False
                             break
+                        if not r.success and d not in fallback_allow[task_id]:
+                            deps_ok = False
+                            break
+                    if deps_ok:
+                        # 解析参数变量
+                        # 必须传 user_input —— 否则 ${user_input.xxx} 占位符会被
+                        # _resolve_value 当成"无 user_input"解析成空串，工具拿空参数执行。
+                        resolved = resolve_params(task.params, results, user_input)
+                        del pending[task_id]
+                        if on_event:
+                            await on_event(EV_TOOL_CALL, {
+                                "task_id": task.id,
+                                "tool": task.type,
+                                "params": resolved,
+                                "depends_on": task.depends_on,
+                                "parallel_group": task.parallel_group,
+                            })
+                        coro = self.execute_tool(
+                            task.type,
+                            resolved,
+                            emit,
+                            task_id=task.id,
+                            retry=task.retry,
+                            timeout_s=task.timeout_s,
+                            fallback_to=task.fallback_to,
+                        )
+                        running[task_id] = asyncio.create_task(coro)
+
+                if not running and pending:
+                    # 剩余任务因依赖失败而卡住 → 标记为 skipped
+                    for task_id in list(pending.keys()):
+                        task = pending[task_id]
+                        skipped = ToolResult(
+                            success=False,
+                            error="skipped due to upstream failure",
+                            meta={"attempts": 0, "tool": task.type},
+                        )
+                        results[task_id] = skipped
+                        if on_event:
+                            await on_event(EV_TOOL_ERROR, {
+                                "task_id": task_id,
+                                "tool": task.type,
+                                "error": "skipped due to upstream failure",
+                            })
+                        del pending[task_id]
+                    break
+
+                if running:
+                    done, _ = await asyncio.wait(
+                        running.values(),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for finished in done:
+                        for task_id, task_obj in list(running.items()):
+                            if task_obj is finished:
+                                try:
+                                    results[task_id] = await task_obj
+                                except Exception as e:
+                                    results[task_id] = ToolResult(success=False, error=str(e))
+                                del running[task_id]
+                                break
+        finally:
+            await cancel_and_join(running.values())
 
         return results
 

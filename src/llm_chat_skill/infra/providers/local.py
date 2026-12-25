@@ -2,6 +2,7 @@
 from typing import List, Dict, Optional, AsyncIterator
 import httpx
 
+from llm_chat_skill.infra.token_usage import ModelCall
 from llm_chat_skill.infra.providers.base import BaseProvider, ChatDelta
 
 
@@ -30,6 +31,7 @@ class LocalProvider(BaseProvider):
         **kwargs,
     ) -> str:
         model = model or self.default_model
+        call = ModelCall(messages)
 
         # Ollama Chat API 格式
         ollama_messages = []
@@ -61,7 +63,7 @@ class LocalProvider(BaseProvider):
             )
             resp.raise_for_status()
             data = resp.json()
-            return data.get("message", {}).get("content", "")
+            return call.finish(data.get("message", {}).get("content", ""), data)
 
     async def chat_stream(
         self,
@@ -73,6 +75,7 @@ class LocalProvider(BaseProvider):
         **kwargs,
     ) -> AsyncIterator[ChatDelta]:
         model = model or self.default_model
+        call = ModelCall(messages)
 
         ollama_messages = []
         for msg in messages:
@@ -108,10 +111,12 @@ class LocalProvider(BaseProvider):
                         try:
                             chunk = json.loads(line)
                             if chunk.get("done"):
+                                call.finish(usage=chunk)
                                 yield ChatDelta(content="", finish_reason="stop")
                             else:
                                 content = chunk.get("message", {}).get("content", "")
                                 if content:
+                                    call.text(content)
                                     yield ChatDelta(content=content)
                         except json.JSONDecodeError:
                             continue

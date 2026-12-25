@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS session_messages (
     role       TEXT NOT NULL,
     content    TEXT NOT NULL,
     images     TEXT NOT NULL DEFAULT '',
+    usage_json TEXT NOT NULL DEFAULT '',
+    artifacts_json TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 )
 """
@@ -101,6 +103,14 @@ def add_tool_tasks_column(conn: sqlite3.Connection) -> None:
     conn.execute(ADD_TOOL_TASKS_COLUMN)
 
 
+def add_artifacts_column(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE session_messages ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT ''")
+
+
+def add_usage_column(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE session_messages ADD COLUMN usage_json TEXT NOT NULL DEFAULT ''")
+
+
 def add_images_column(conn: sqlite3.Connection) -> None:
     conn.execute(ADD_IMAGES_COLUMN)
 
@@ -155,6 +165,23 @@ def select_sessions(conn: sqlite3.Connection) -> List[Tuple[Any, ...]]:
 
 def select_first_user_messages(conn: sqlite3.Connection) -> List[Tuple[Any, ...]]:
     return conn.execute(FIRST_USER_MESSAGE_SQL).fetchall()
+
+
+def ensure_unique_seq(conn: sqlite3.Connection) -> None:
+    # 旧库可能已存在重复号，索引创建失败时不能擅自重排历史。
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_session_seq ON session_messages(session_id, seq)"
+    )
+
+
+def last_sequence(conn: sqlite3.Connection, session_id: str) -> int:
+    """调用方已持有写锁。兼容旧库中低于实际序号的计数器。"""
+    row = conn.execute(
+        """SELECT MAX(message_count, reset_at_seq,
+                   COALESCE((SELECT MAX(seq) FROM session_messages WHERE session_id = ?), 0))
+           FROM sessions WHERE session_id = ?""", (session_id, session_id)
+    ).fetchone()
+    return int(row[0]) if row else 0
 
 
 def select_message_count(
@@ -212,8 +239,8 @@ def insert_message(conn: sqlite3.Connection, values: Sequence[Any]) -> None:
         """
         INSERT INTO session_messages
             (id, session_id, seq, turn_id,
-             role, content, tool_tasks, images, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             role, content, tool_tasks, images, created_at, usage_json, artifacts_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         tuple(values),
     )
@@ -236,11 +263,15 @@ def select_messages(
 
 
 def select_recent_messages(
-    conn: sqlite3.Connection, session_id: str, limit: int = 50
+    conn: sqlite3.Connection, session_id: str, limit: int = 50,
+    from_seq: int = 0, before_seq: int = 0,
 ) -> List[Tuple[Any, ...]]:
     """按 seq 降序取最近 N 条（`limit <= 0` 表示不限）。"""
-    sql = "SELECT * FROM session_messages WHERE session_id = ?"
-    params: List[Any] = [session_id]
+    sql = "SELECT * FROM session_messages WHERE session_id = ? AND seq > ?"
+    params: List[Any] = [session_id, from_seq]
+    if before_seq > 0:
+        sql += " AND seq < ?"
+        params.append(before_seq)
     sql += " ORDER BY seq DESC"
     if limit and limit > 0:
         sql += " LIMIT ?"

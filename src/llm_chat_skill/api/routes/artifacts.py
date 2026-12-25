@@ -146,13 +146,9 @@ async def download_artifact(name: str, request: Request, download: bool = False)
     return FileResponse(
         path=str(target),
         media_type=media_type,
-        filename=target.name,
+        filename=target.name if download else None,
         headers={
-            "Content-Disposition": (
-                f'attachment; filename="{target.name}"'
-                if download
-                else "inline"
-            ),
+            **({} if download else {"Content-Disposition": "inline"}),
             # 产物可能被同名覆盖,别让浏览器缓存旧内容
             "Cache-Control": "no-cache",
         },

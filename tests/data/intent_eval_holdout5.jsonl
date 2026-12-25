@@ -1,6 +1,6 @@
 {"input": "教我如何读懂财报", "label": "task", "layer": "L1", "note": "助手教用户 -> task"}
 {"input": "教我用这个插件", "label": "task", "layer": "L1", "note": "助手教用户 -> task"}
-{"input": "教我一套梳理竞品的方法", "label": "teach", "layer": "L1", "note": "用户教助手方法论"}
+{"input": "教我一套梳理竞品的方法", "label": "task", "layer": "L1", "note": "用户向助手求教，不提供可复用流程"}
 {"input": "以后别用这种口头禅了", "label": "chitchat", "layer": "L1", "note": "语气偏好"}
 {"input": "以后答案里别加粗体", "label": "chitchat", "layer": "L1", "note": "输出偏好"}
 {"input": "把技能删了", "label": "manage", "layer": "L1", "note": "专属动词"}

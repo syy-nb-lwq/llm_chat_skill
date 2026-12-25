@@ -180,3 +180,156 @@ async def test_dispatcher_returns_without_waiting_for_turn(monkeypatch):
         await session.drain()
     finally:
         await sessions.destroy(identity.client_id)
+
+
+@pytest.mark.parametrize("start_agent", [True, False])
+async def test_old_identity_gc_keeps_current_connection(start_agent):
+    mgr = SessionManager(ttl_s=60)
+    old = await mgr.issue_identity("tab", "A")
+    if start_agent:
+        runtime = await mgr.get_or_create(old.client_id, session_id="A")
+        runtime.last_active -= 90
+    old.last_active -= 90
+    current = await mgr.issue_identity("tab", "B")
+    await mgr.gc()
+    assert mgr.resolve_identity("tab") is current
+    assert mgr.get_identity(old.client_id) is None
+
+
+async def test_cancel_is_scoped_and_worker_can_continue():
+    runtime = Session("client", _StubAgent())
+    started = asyncio.Event()
+    trace = []
+
+    async def slow():
+        started.set()
+        await asyncio.Event().wait()
+
+    async def record(value):
+        trace.append(value)
+
+    runtime.submit(slow, owner="a")
+    await started.wait()
+    runtime.submit(lambda: record("skip"), owner="a")
+    runtime.submit(lambda: record("keep"), owner="b")
+    runtime.cancel_turn("a")
+    runtime.submit(lambda: record("next"), owner="a")
+    await asyncio.wait_for(runtime.drain(), 2)
+    assert trace == ["keep", "next"]
+    await runtime.close()
+
+
+async def test_queue_is_bounded_and_gc_skips_busy_sessions():
+    mgr = SessionManager(ttl_s=0)
+    runtime = await mgr.get_or_create("tab")
+    for _ in range(8):
+        assert runtime.submit(lambda: asyncio.sleep(0))
+    assert not runtime.submit(lambda: asyncio.sleep(0))
+    await mgr.gc()
+    assert not runtime.closed
+    await mgr.close_all()
+    assert runtime.closed
+    assert not runtime.pending()
+
+
+async def test_delete_stops_all_writers_before_removing_data(session_db_store):
+    from llm_chat_skill.core.memory.digest_window import window_for
+    from llm_chat_skill.core.runtime.session_service import SessionService
+
+    mgr = SessionManager()
+    service = SessionService(mgr)
+    sid = "delete-active"
+    old_window = window_for(sid)
+    store = session_db_store
+    store.append_message(sid, "user", "hi")
+    for tab in ("a", "b"):
+        await mgr.issue_identity(tab, sid)
+        _, runtime = await service.current(tab)
+    started = asyncio.Event()
+    purged = []
+
+    async def slow():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            store.append_message(sid, "assistant", "late")
+
+    async def queued():
+        store.append_message(sid, "user", "queued")
+
+    async def disposed():
+        with pytest.raises(RuntimeError):
+            await mgr.issue_identity("other", sid)
+
+    runtime.dispose_callbacks.append(disposed)
+    runtime.submit(slow)
+    runtime.submit(queued)
+    await started.wait()
+    assert await service.delete(sid, purged.append)
+    assert not store.session_exists(sid)
+    assert runtime.closed and not runtime.submit(queued)
+    assert purged == [sid]
+    assert window_for(sid) is not old_window
+    for tab in ("a", "b"):
+        assert mgr.resolve_identity(tab) is None
+
+
+async def test_shutdown_drains_shared_session_once():
+    mgr = SessionManager()
+    runtime = await mgr.get_or_create("a", session_id="shared")
+    await mgr.get_or_create("b", session_id="shared")
+    trace = []
+
+    async def finish():
+        await asyncio.sleep(0)
+        trace.append("turn")
+
+    async def flush(timeout):
+        trace.append("flush")
+
+    runtime.agent.flush_memory = flush
+    runtime.dispose_callbacks.append(lambda: trace.append("closed"))
+    runtime.submit(finish)
+    await mgr.close_all()
+    assert trace == ["turn", "flush", "closed"]
+    assert not mgr.get("a") and not mgr.get("b")
+
+
+async def test_dispatcher_cancel_drops_late_deltas_and_allows_next_turn(monkeypatch):
+    from llm_chat_skill.api import websocket as ws
+    from llm_chat_skill.core.runtime.session import sessions
+
+    started = asyncio.Event()
+    pushed = []
+
+    async def handle(self, text, emit, **kwargs):
+        if text == "slow":
+            await emit("message_delta", {"delta": "pending"})
+            started.set()
+            await asyncio.Event().wait()
+        else:
+            await emit("message_final", {"content": text})
+
+    async def push(conn_id, event, payload):
+        pushed.append(event)
+
+    monkeypatch.setattr(_StubAgent, "handle", handle, raising=False)
+    monkeypatch.setattr(ws, "push_event", push)
+    identity = await sessions.issue_identity("cancel-test")
+    try:
+        sub = MagicMock()
+        sub.topic = "chat/cancel-test"
+        await ws.dispatcher(sub, {"content": "slow"})
+        await asyncio.wait_for(started.wait(), 2)
+        sub.topic = "cancel/cancel-test"
+        await ws.dispatcher(sub, {})
+        runtime = sessions.get(identity.client_id)
+        await asyncio.wait_for(runtime.drain(), 2)
+        assert pushed[-1] == "turn_cancelled"
+        sub.topic = "chat/cancel-test"
+        await ws.dispatcher(sub, {"content": "next"})
+        await asyncio.wait_for(runtime.drain(), 2)
+        assert pushed[-1] == "message_final"
+    finally:
+        await sessions.destroy(identity.client_id)

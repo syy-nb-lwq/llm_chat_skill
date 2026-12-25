@@ -77,8 +77,12 @@ npm run dev
 
 默认地址：
 
-- 后端：`http://localhost:8000`
+- 后端：`http://127.0.0.1:8000`（默认仅监听本机。进程环境变量 `LLM_CHAT_BIND_HOST` 可覆盖监听地址，服务没有登录鉴权，请勿直接对外开放。）
 - 前端：`http://localhost:8888`
+
+使用 Docker 时，先准备根目录的 `.env`，再在项目根目录运行 `docker compose up --build`。
+Compose 只向宿主机回环地址发布 8000 和 8888 端口，容器内的数据目录为 `/app/memory`，
+挂载到项目的 `./memory`。旧容器若有尚未导出的会话，请先备份旧容器中的 `/app/memory` 再重建。
 
 ## 核心架构
 

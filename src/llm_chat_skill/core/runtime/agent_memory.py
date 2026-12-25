@@ -10,6 +10,7 @@ import asyncio
 from typing import List
 
 from llm_chat_skill.core.runtime.context import Message
+from llm_chat_skill.infra.token_usage import background_task, usage_snapshot
 from llm_chat_skill.core.runtime.session_config import session_restore_limit
 
 
@@ -104,7 +105,7 @@ class MemoryPersistenceMixin:
         `docs/13 §2.4`：记忆是锦上添花，不能因为它把回答拖慢或拖垮。
         """
         try:
-            task = asyncio.create_task(coro)
+            task = background_task(coro)
         except (RuntimeError, TypeError) as exc:
             # 起不来就把协程关掉，否则会留下 "never awaited" 告警
             coro.close()
@@ -228,9 +229,12 @@ class MemoryPersistenceMixin:
                 turn_id=self.turn_id,
                 tool_tasks=msg.tool_tasks,
                 images=normalize_image_meta(msg.images) if msg.images else None,
+                usage=usage_snapshot() if msg.role == "assistant" else None,
+                artifacts=msg.artifacts,
             )
             msg.seq = int(seq)
         except Exception as exc:
+            self._unsaved_turn = self.turn_id
             self.logger.warning("Agent", f"会话消息落库失败: {exc}")
 
     async def _maybe_rollup(self):

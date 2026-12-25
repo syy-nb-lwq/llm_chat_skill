@@ -10,12 +10,16 @@ from llm_chat_skill.api.middleware.origin_guard import origin_allowed
 from llm_chat_skill.core.runtime.events import (
     EV_CONNECTED,
     EV_ERROR,
+    EV_MESSAGE_FINAL,
     EV_FEEDBACK_ACK,
     EV_MESSAGE_DELTA,
     EV_PONG,
     EV_RESET_ACK,
+    EV_TURN_CANCELLED,
+    EV_TURN_QUEUED,
 )
 from llm_chat_skill.core.runtime.image_payload import MAX_IMAGES_PER_TURN
+from llm_chat_skill.core.runtime.session_service import session_service
 from llm_chat_skill.infra.logger import get_logger
 
 
@@ -123,10 +127,15 @@ class DeltaCoalescer:
         self,
         client_id: str,
         *,
+        is_current=None,
+        flush_first: bool = False,
         max_chars: int = DELTA_MAX_CHARS,
         max_interval: float = DELTA_MAX_INTERVAL,
     ):
+        self.terminal_sent = False
         self.client_id = client_id
+        self.is_current = is_current
+        self.flush_first = flush_first
         self.max_chars = max(1, int(max_chars))
         self.max_interval = max(0.0, float(max_interval))
         self._buf: list = []
@@ -138,6 +147,12 @@ class DeltaCoalescer:
 
     async def send(self, event: str, payload: dict) -> None:
         """Agent 的 push 回调入口。"""
+        if self.is_current and not self.is_current():
+            return
+        if self.terminal_sent:
+            return
+        if event in (EV_ERROR, EV_MESSAGE_FINAL):
+            self.terminal_sent = True
         if event == "message_delta":
             delta = str((payload or {}).get("delta") or "")
             if delta:
@@ -145,7 +160,7 @@ class DeltaCoalescer:
                 self._size += len(delta)
                 self.deltas_in += 1
             # 攒够了或者等太久了就发;否则继续攒
-            if self._size >= self.max_chars or self._due():
+            if (self.flush_first and self.deltas_in == 1) or self._size >= self.max_chars or self._due():
                 await self.flush()
             return
 
@@ -160,6 +175,8 @@ class DeltaCoalescer:
 
     async def flush(self) -> None:
         """把缓存的增量作为**一个** message_delta 推出去。"""
+        if self.is_current and not self.is_current():
+            return
         if not self._buf:
             self._last_flush = time.monotonic()
             return
@@ -189,22 +206,33 @@ async def dispatcher(subscription, data: Any):
                 conn_id,
                 (data or {}).get("session_id", ""),
             )
-            await push_event(conn_id, EV_CONNECTED, identity.to_payload())
+            payload = identity.to_payload()
+            if (data or {}).get("request_id"):
+                payload["request_id"] = data["request_id"]
+            await push_event(conn_id, EV_CONNECTED, payload)
             logger.info("ws_manager", f"Client initialized: {identity.client_id}")
+            return
+
+        if topic.startswith("cancel/"):
+            conn_id = topic[7:]
+            identity, session = await session_service.current(conn_id)
+
+            async def acknowledge() -> None:
+                if session_service.manager.resolve_identity(conn_id) is identity:
+                    payload = identity.to_payload()
+                    if active is not None and getattr(session.agent, "last_usage", None):
+                        payload["usage"] = session.agent.last_usage
+                    await push_event(conn_id, EV_TURN_CANCELLED, payload)
+
+            # 活跃任务由会话 worker 收尾后确认，避免阻塞其他连接的 dispatcher。
+            active = session.cancel_turn(identity.client_id, on_stopped=acknowledge)
+            if active is None:
+                await acknowledge()
             return
 
         if topic.startswith("chat/"):
             conn_id = topic[5:]
-            from llm_chat_skill.core.runtime.session import sessions
-
-            identity = sessions.resolve_identity(conn_id)
-            if identity is None:
-                await push_event(conn_id, EV_ERROR, {"message": "连接未初始化"})
-                return
-            session = await sessions.get_or_create(
-                identity.client_id,
-                session_id=identity.session_id,
-            )
+            identity, session = await session_service.current(conn_id)
             user_input = (data or {}).get("content", "")
             # 用户粘进来的图片（只放路径）。走**多模态通道**：规划和回答
             # 两层都会把它转成 image content 给模型看。
@@ -221,7 +249,11 @@ async def dispatcher(subscription, data: Any):
 
             # 流式增量合并后再推 —— 一条长回答会产生上千个 delta,
             # 逐个 publish + 等 ACK 是纯浪费(实测 1594 次)。
-            batcher = DeltaCoalescer(conn_id)
+            def is_current():
+                return (session.owns_turn(identity.client_id)
+                        and session_service.manager.resolve_identity(conn_id) is identity)
+
+            batcher = DeltaCoalescer(conn_id, is_current=is_current, flush_first=True)
 
             client_meta = {
                 "decision_id": str((data or {}).get("decision_id") or ""),
@@ -240,7 +272,8 @@ async def dispatcher(subscription, data: Any):
                     # 这一轮在 Session 的 worker 里跑，dispatcher 的 try/except
                     # 已经兜不到了，必须就地报给前端
                     logger.error("ws", f"处理 chat 失败: {exc}")
-                    await push_event(conn_id, EV_ERROR, {"message": str(exc)})
+                    if is_current() and not batcher.terminal_sent:
+                        await push_event(conn_id, EV_ERROR, {"message": str(exc)})
                 finally:
                     # 必须收尾:最后一点没攒够的增量要发出去,
                     # 否则前端会永远缺一小段(通常正好是回答的最后一句)。
@@ -255,24 +288,18 @@ async def dispatcher(subscription, data: Any):
             # **投递后立刻返回**：整轮在 Session 自己的队列里串行执行。
             # 不能在这里 await —— dispatcher 是所有连接共用的一条回调，
             # 一次 60s 的回答会把其他人的 ping/init 一起卡住。
-            if not session.submit(run_turn):
+            queued = session.busy
+            if not session.submit(run_turn, owner=identity.client_id):
                 await push_event(
-                    conn_id, EV_ERROR, {"message": "会话已回收，请刷新页面重试"}
+                    conn_id, EV_ERROR, {"message": "会话已关闭" if session.closed else "会话排队已满，请稍后重试"}
                 )
+            elif queued:
+                await push_event(conn_id, EV_TURN_QUEUED, {"pending": session.pending()})
             return
 
         if topic.startswith("reset/"):
             conn_id = topic[6:]
-            from llm_chat_skill.core.runtime.session import sessions
-
-            identity = sessions.resolve_identity(conn_id)
-            if identity is None:
-                await push_event(conn_id, EV_ERROR, {"message": "连接未初始化"})
-                return
-            session = await sessions.get_or_create(
-                identity.client_id,
-                session_id=identity.session_id,
-            )
+            identity, session = await session_service.current(conn_id)
 
             async def run_reset() -> None:
                 # reset 也排队：不能在一轮回答跑到一半时清空 Context
@@ -282,7 +309,7 @@ async def dispatcher(subscription, data: Any):
 
             if not session.submit(run_reset):
                 await push_event(
-                    conn_id, EV_ERROR, {"message": "会话已回收，请刷新页面重试"}
+                    conn_id, EV_ERROR, {"message": "会话已关闭" if session.closed else "会话排队已满，请稍后重试"}
                 )
             return
 
@@ -294,16 +321,7 @@ async def dispatcher(subscription, data: Any):
         if topic.startswith("feedback/"):
             # 用户对某条回答打「👍 / 👎」——自演化最可靠的质量信号
             conn_id = topic[9:]          # "feedback/" 是 9 个字符
-            from llm_chat_skill.core.runtime.session import sessions
-
-            identity = sessions.resolve_identity(conn_id)
-            if identity is None:
-                await push_event(conn_id, EV_ERROR, {"message": "连接未初始化"})
-                return
-            session = await sessions.get_or_create(
-                identity.client_id,
-                session_id=identity.session_id,
-            )
+            identity, session = await session_service.current(conn_id)
             execution_id = (data or {}).get("execution_id", "")
             accepted = bool((data or {}).get("accepted", False))
             comment = (data or {}).get("comment", "")
@@ -322,7 +340,7 @@ async def dispatcher(subscription, data: Any):
 
             if not session.submit(run_feedback):
                 await push_event(
-                    conn_id, EV_ERROR, {"message": "会话已回收，请刷新页面重试"}
+                    conn_id, EV_ERROR, {"message": "会话已关闭" if session.closed else "会话排队已满，请稍后重试"}
                 )
             return
     except Exception as e:
@@ -330,7 +348,7 @@ async def dispatcher(subscription, data: Any):
         # 尝试从 topic 提取 client_id 推送错误
         if "/" in topic:
             parts = topic.split("/", 1)
-            if parts[0] in ("init", "chat", "reset", "ping", "feedback"):
+            if parts[0] in ("init", "chat", "reset", "ping", "feedback", "cancel"):
                 client_id = parts[1]
                 await push_event(client_id, EV_ERROR, {"message": str(e)})
 

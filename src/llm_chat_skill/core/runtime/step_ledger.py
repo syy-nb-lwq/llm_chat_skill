@@ -100,6 +100,7 @@ class StepLedger:
         self.tokens_used = 0
         self.cycles = 0
         self.grants = 0
+        self.tree_node = None
         self._seq = 0
         self._records: List[StepRecord] = []
         self._started = time.perf_counter()
@@ -176,6 +177,24 @@ class StepLedger:
     def steps_remaining(self) -> int:
         return -1 if self.max_steps <= 0 else max(0, self.max_steps - self.steps_used)
 
+    def bind_tree(self, node) -> None:
+        self.tree_node = node
+        self.on_step = node.consume
+
+    @property
+    def total_steps(self) -> int:
+        return self.tree_node.subtree_used() if self.tree_node is not None else self.steps_used
+
+    def can_start(self, count: int = 1, *, tools: bool = True) -> bool:
+        """在调用之前检查本地余量和已分给子任务的额度。"""
+        if self.exhausted:
+            return False
+        if self.max_steps > 0 and self.steps_remaining() < count:
+            return False
+        if tools and self.max_tool_steps > 0 and self.tool_steps + count > self.max_tool_steps:
+            return False
+        return self.tree_node is None or self.tree_node.remaining() >= count
+
     def _ratio(self, used: float, cap: float) -> float:
         if cap <= 0:
             return 0.0
@@ -194,6 +213,8 @@ class StepLedger:
     @property
     def exhausted(self) -> bool:
         """任一维用尽。注意：**这不是"该停了"**，还要看能否续借（docs/28 §3.3）。"""
+        if self.tree_node is not None and self.tree_node.remaining() <= 0:
+            return True
         if self.max_steps > 0 and self.steps_used >= self.max_steps:
             return True
         if self.max_seconds > 0 and self.seconds_used >= self.max_seconds:

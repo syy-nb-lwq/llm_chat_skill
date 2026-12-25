@@ -1,6 +1,6 @@
 {"input": "教我如何用这个查询工具", "label": "task", "layer": "L1", "note": "助手教用户 -> task"}
 {"input": "教我怎么看懂财务报表", "label": "task", "layer": "L1", "note": "助手教用户 -> task"}
-{"input": "教我一套梳理需求的方法", "label": "teach", "layer": "L1", "note": "用户教助手方法论"}
+{"input": "教我一套梳理需求的方法", "label": "task", "layer": "L1", "note": "用户向助手求教，不提供可复用流程"}
 {"input": "以后写代码别用拼音命名", "label": "chitchat", "layer": "L1", "note": "输出偏好"}
 {"input": "以后回答别加免责声明了", "label": "chitchat", "layer": "L1", "note": "输出偏好"}
 {"input": "停用那个技能", "label": "manage", "layer": "L1", "note": "专属动词"}

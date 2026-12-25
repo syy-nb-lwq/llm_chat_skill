@@ -17,134 +17,16 @@ trace 串台、纠正信号挂错轮次都从这里来。
 import asyncio
 import inspect
 import time
-from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import Callable, Dict, Optional
 
 from llm_chat_skill.core.runtime.agent import Agent
-from llm_chat_skill.infra.auth import gen_client_id, gen_session_id
+from llm_chat_skill.core.runtime.connection_manager import ClientIdentity, ConnectionManager
+from llm_chat_skill.core.runtime.session_runtime import Session
 from llm_chat_skill.infra.logger import get_logger
 
 
-DisposeCallback = Callable[[], Optional[Awaitable[None]]]
-#: 投进会话队列的工作单元（必须是"自己做完全部事情"的协程函数）
-Job = Callable[[], Awaitable[None]]
-
-logger = get_logger()
-
-
-@dataclass
-class ClientIdentity:
-    """服务端签发的连接身份（本地单用户，无令牌、无 user_id）。
-
-    - ``client_id``: 服务端签发的会话键，只用于 topic 路由与会话复用
-    - ``conn_id``: 客户端自带的 topic 句柄
-    - ``session_id``: 会话 id，客户端可带回以恢复历史
-    """
-
-    session_id: str
-    client_id: str
-    conn_id: str
-    created_at: float = field(default_factory=time.time)
-    last_active: float = field(default_factory=time.time)
-
-    def touch(self):
-        self.last_active = time.time()
-
-    def to_payload(self) -> Dict:
-        return {
-            "client_id": self.client_id,
-            "session_id": self.session_id,
-        }
-
-
-@dataclass
-class Session:
-    """Per-session state（可能被多条连接共享，见模块 docstring）。"""
-
-    client_id: str
-    agent: Agent
-    session_id: str = ""
-    created_at: float = field(default_factory=time.time)
-    last_active: float = field(default_factory=time.time)
-    dispose_callbacks: List[DisposeCallback] = field(default_factory=list)
-    #: 会话级串行闸门。队列之外的外部入口（脚本、测试）也可以用它。
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-
-    # --- 单条工作队列 ---
-    #
-    # 一轮对话必须整段独占 Agent：`handle()` 依赖 identity / execution_id /
-    # context / 画像缓存等一堆可变实例状态。两轮交叉 = trace 串台。
-    #
-    # 放在 Session 上而不是 dispatcher 里，是因为 dispatcher 是所有连接
-    # 共用的**一条**订阅回调：在它里面 await 一整轮，会把其他人的
-    # ping/init 一起卡住（60s 的回答期间谁都动不了）。
-    _queue: asyncio.Queue = field(default_factory=asyncio.Queue, repr=False)
-    _worker: Optional[asyncio.Task] = field(default=None, repr=False)
-    _closed: bool = field(default=False, repr=False)
-
-    def touch(self):
-        self.last_active = time.time()
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def submit(self, job: Job) -> bool:
-        """把一轮工作排进队列，立即返回（不阻塞调用方）。
-
-        返回 False 表示会话已关闭（TTL 回收后又被引用）。
-        """
-        if self._closed:
-            return False
-        self._queue.put_nowait(job)
-        self._ensure_worker()
-        return True
-
-    def _ensure_worker(self) -> None:
-        if self._worker is None or self._worker.done():
-            self._worker = asyncio.create_task(
-                self._drain(),
-                name=f"session-worker:{self.session_id or self.client_id}",
-            )
-
-    async def _drain(self) -> None:
-        while True:
-            job = await self._queue.get()
-            try:
-                await job()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # 单个 job 失败不能让整条队列停摆：后面的用户消息还要处理
-                logger.error("Session", f"job failed in {self.session_id}: {exc}")
-            finally:
-                self._queue.task_done()
-
-    async def drain(self) -> None:
-        """等队列跑空（测试与优雅关闭用）。"""
-        await self._queue.join()
-
-    def pending(self) -> int:
-        return self._queue.qsize()
-
-    async def close(self) -> None:
-        """停掉 worker。未开始的任务直接丢弃（会话已过期）。"""
-        self._closed = True
-        worker, self._worker = self._worker, None
-        if worker is not None:
-            worker.cancel()
-            try:
-                await worker
-            except asyncio.CancelledError:
-                pass
-        # worker 被取消后，队列里没开始的 job 永远不会走到 task_done()，
-        # `_queue.join()` 会永久挂起（drain() 用它）。这里补齐计数。
-        while True:
-            try:
-                self._queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-            self._queue.task_done()
+class SessionClosing(RuntimeError):
+    """会话正在退出，暂时不能重新打开。"""
 
 
 class SessionManager:
@@ -154,10 +36,9 @@ class SessionManager:
         self._sessions: Dict[str, Session] = {}
         # session_id → Session（重连时按它复用同一个 Agent）
         self._by_session: Dict[str, Session] = {}
-        # conn_id → 服务端签发的 client_id
-        self._by_conn: Dict[str, str] = {}
-        # client_id → ClientIdentity
-        self._identities: Dict[str, ClientIdentity] = {}
+        self.connections = ConnectionManager()
+        self._retiring: set[str] = set()
+        self._stopping = False
         self._lock = asyncio.Lock()
         self.ttl_s = ttl_s
         self.logger = get_logger()
@@ -172,34 +53,19 @@ class SessionManager:
         client_id 由服务端生成，只用于 topic 路由；session_id 可由客户端
         带回以恢复历史（本地单用户，无需校验归属）。
         """
-        session_id = resume_session_id or gen_session_id()
-        if resume_session_id:
-            self.logger.info("Session", f"恢复会话: {resume_session_id}")
-
-        identity = ClientIdentity(
-            session_id=session_id,
-            client_id=gen_client_id(),
-            conn_id=conn_id,
-        )
         async with self._lock:
-            self._identities[identity.client_id] = identity
-            self._by_conn[conn_id] = identity.client_id
-        self.logger.info("Session", f"identity issued: {identity.client_id}")
-        return identity
+            self._check_available(resume_session_id)
+            return self.connections.issue(conn_id, resume_session_id)
+
+    def _check_available(self, session_id: str):
+        if self._stopping or session_id in self._retiring:
+            raise SessionClosing("会话正在关闭，请稍后重试")
 
     def resolve_identity(self, conn_id: str) -> Optional[ClientIdentity]:
-        """conn_id → 服务端身份。没有令牌校验（本地单用户）。"""
-        client_id = self._by_conn.get(conn_id)
-        if not client_id:
-            return None
-        identity = self._identities.get(client_id)
-        if identity is None:
-            return None
-        identity.touch()
-        return identity
+        return self.connections.resolve(conn_id)
 
     def get_identity(self, client_id: str) -> Optional[ClientIdentity]:
-        return self._identities.get(client_id)
+        return self.connections.identities.get(client_id)
 
     # ===== 会话 =====
 
@@ -215,6 +81,7 @@ class SessionManager:
         还在跑上一轮，两个 Agent 会同时往 `sessions.db` 写、各自维护摘要基线。
         """
         async with self._lock:
+            self._check_available(session_id or client_id)
             session = self._sessions.get(client_id)
             if session is not None:
                 session.touch()
@@ -251,67 +118,90 @@ class SessionManager:
             session.touch()
         return session
 
-    def _referenced(self, session: Session) -> bool:
-        """这条 Session 是否还被别的 client_id 引用（调用方需持锁）。"""
-        return any(s is session for s in self._sessions.values())
+    def busy(self, session_id: str) -> bool:
+        session = self._by_session.get(session_id)
+        return bool(session and session.busy)
+
+    def _detach(self, client_id: str) -> Optional[Session]:
+        """仅在持锁时调用。最后一个引用释放后保留关闭标志直到清理完成。"""
+        self.connections.discard(client_id)
+        session = self._sessions.pop(client_id, None)
+        if not session or any(other is session for other in self._sessions.values()):
+            return None
+        self._by_session.pop(session.session_id, None)
+        self._retiring.add(session.session_id)
+        return session
 
     async def gc(self):
-        """Remove expired sessions and run disposal callbacks."""
         now = time.time()
-        # 在锁内收集过期 client_id,避免遍历时 get_or_create 并发修改
         async with self._lock:
             expired = [
-                client_id
-                for client_id, session in self._sessions.items()
-                if now - session.last_active > self.ttl_s
+                cid for cid, session in self._sessions.items()
+                if not session.busy and now - session.last_active > self.ttl_s
             ]
-            to_dispose: List[Session] = []
-            for client_id in expired:
-                session = self._sessions.pop(client_id, None)
-                identity = self._identities.pop(client_id, None)
-                if identity is not None:
-                    self._by_conn.pop(identity.conn_id, None)
-                if session is None:
-                    continue
-                # 会话可能被多条连接共享：还有人引用就不销毁
-                if self._referenced(session):
-                    continue
-                self._by_session.pop(session.session_id, None)
-                if session not in to_dispose:
-                    to_dispose.append(session)
-
-            # 只 init、从不说话的身份没有对应 Session，上面的遍历看不到它们 ——
-            # 不单独回收的话 _identities / _by_conn 会随浏览器重连单调增长。
-            stale = [
-                cid
-                for cid, ident in self._identities.items()
-                if cid not in self._sessions and now - ident.last_active > self.ttl_s
-            ]
-            for cid in stale:
-                ident = self._identities.pop(cid, None)
-                if ident is not None:
-                    self._by_conn.pop(ident.conn_id, None)
-
-        for session in to_dispose:
-            await self._dispose_session(session)
-            self.logger.info("Session", f"gc: {session.client_id[:8]}")
+            expired.extend(
+                cid for cid, identity in self.connections.identities.items()
+                if cid not in self._sessions and now - identity.last_active > self.ttl_s
+            )
+            retired = [runtime for cid in expired if (runtime := self._detach(cid))]
+        await asyncio.gather(*(self._retire(runtime) for runtime in retired))
 
     async def destroy(self, client_id: str):
         async with self._lock:
-            session = self._sessions.pop(client_id, None)
-            identity = self._identities.pop(client_id, None)
-            if identity is not None:
-                self._by_conn.pop(identity.conn_id, None)
-            if session is None:
-                return
-            if self._referenced(session):
-                # 别的连接还在用这个会话 —— 只摘掉当前映射
-                return
-            self._by_session.pop(session.session_id, None)
-        await self._dispose_session(session)
+            session = self._detach(client_id)
+        if session:
+            await self._retire(session)
 
-    async def _dispose_session(self, session: Session):
+    async def _retire(self, session: Session, *, graceful: bool = False):
+        try:
+            if graceful:
+                try:
+                    await asyncio.wait_for(session.drain(), timeout=10)
+                except asyncio.TimeoutError:
+                    self.logger.warning("Session", "关闭等待超时，将取消未完成的任务")
+            await self._dispose_session(session, flush=True)
+        finally:
+            self._retiring.discard(session.session_id)
+
+    async def remove(self, session_id: str, cleanup: Callable[[str], bool]) -> bool:
+        """先撤销所有连接，再停止写入，最后同步清理持久化内容。"""
+        async with self._lock:
+            self._check_available(session_id)
+            self._retiring.add(session_id)
+            session = self._by_session.pop(session_id, None)
+            clients = {cid for cid, ident in self.connections.identities.items()
+                       if ident.session_id == session_id}
+            clients.update(cid for cid, item in self._sessions.items() if item is session)
+            for cid in clients:
+                self.connections.discard(cid)
+                self._sessions.pop(cid, None)
+        try:
+            if session:
+                await self._dispose_session(session, flush=False)
+            return cleanup(session_id)
+        finally:
+            self._retiring.discard(session_id)
+
+    async def close_all(self):
+        async with self._lock:
+            self._stopping = True
+            sessions = list(self._by_session.values())
+            self._by_session.clear()
+            self._sessions.clear()
+            self.connections = ConnectionManager()
+        try:
+            await asyncio.gather(*(self._retire(item, graceful=True) for item in sessions))
+        finally:
+            # ASGI lifespan 可在同一个进程内多次进入。
+            self._stopping = False
+
+    async def _dispose_session(self, session: Session, *, flush: bool):
         await session.close()
+        if flush:
+            for name in ("flush_background", "flush_memory"):
+                fn = getattr(session.agent, name, None)
+                if fn:
+                    await fn(timeout=5)
         try:
             await session.agent.cancel_background()
         except (AttributeError, RuntimeError) as exc:  # pragma: no cover - defensive cleanup

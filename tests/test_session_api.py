@@ -167,3 +167,21 @@ def test_session_title_handles_malformed_attachment_block(client, store):
     store.ensure_session("s1")
     store.append_message("s1", "user", "【已上传文件】\n没有分隔符的一行")
     assert client.get("/api/sessions").json()["sessions"][0]["title"] == "（上传了文件）"
+
+
+def test_restore_latest_window_after_reset(client, store):
+    store.append_message("window", "user", "old")
+    store.mark_reset("window")
+    for i in range(5):
+        store.append_message("window", "user", str(i))
+    for limit, expected in [(3, ["2", "3", "4"]), (10, list("01234"))]:
+        data = client.get("/api/session/messages", params={
+            "session_id": "window", "limit": limit,
+        }).json()
+        assert [m["content"] for m in data["messages"]] == expected
+    first = client.get("/api/session/messages?session_id=window&limit=3").json()
+    second = client.get("/api/session/messages", params={
+        "session_id": "window", "limit": 3, "before_seq": first["next_before_seq"],
+    }).json()
+    assert [m["content"] for m in second["messages"]] == ["0", "1"]
+    assert second["next_before_seq"] is None

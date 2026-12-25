@@ -1,7 +1,8 @@
 """OpenAI Provider"""
 from typing import List, Dict, Optional, AsyncIterator
-from openai import AsyncOpenAI
+from openai import APIStatusError, AsyncOpenAI
 
+from llm_chat_skill.infra.token_usage import ModelCall
 from llm_chat_skill.infra.providers.base import BaseProvider, ChatDelta
 
 
@@ -38,6 +39,7 @@ class OpenAIProvider(BaseProvider):
         **kwargs,
     ) -> str:
         model = model or self.default_model
+        call = ModelCall(messages)
         resp = await self.client.chat.completions.create(
             model=model,
             messages=messages,
@@ -45,7 +47,7 @@ class OpenAIProvider(BaseProvider):
             max_tokens=max_tokens,
             **kwargs,
         )
-        return resp.choices[0].message.content or ""
+        return call.finish(resp.choices[0].message.content or "", getattr(resp, "usage", None))
 
     async def chat_stream(
         self,
@@ -57,20 +59,31 @@ class OpenAIProvider(BaseProvider):
         **kwargs,
     ) -> AsyncIterator[ChatDelta]:
         model = model or self.default_model
-        stream = await self.client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=True,
-            **kwargs,
-        )
+        call = ModelCall(messages)
+        request = dict(model=model, messages=messages, temperature=temperature,
+                       max_tokens=max_tokens, stream=True, **kwargs)
+        automatic = call.tracked and "stream_options" not in request
+        if automatic:
+            request["stream_options"] = {"include_usage": True}
+        try:
+            stream = await self.client.chat.completions.create(**request)
+        except APIStatusError as exc:
+            # 部分兼容服务拒绝 stream_options。只在明确拒绝该参数且尚未出流时重试。
+            if not (automatic and exc.status_code in (400, 422)
+                    and any(key in str(exc).lower() for key in ("stream_options", "include_usage"))):
+                raise
+            request.pop("stream_options")
+            stream = await self.client.chat.completions.create(**request)
         async for chunk in stream:
+            call.report(getattr(chunk, "usage", None))
             if chunk.choices and chunk.choices[0].delta.content:
+                call.text(chunk.choices[0].delta.content)
                 yield ChatDelta(
                     content=chunk.choices[0].delta.content,
                     finish_reason=chunk.choices[0].finish_reason,
                 )
+
+        call.finish()
 
     def supports_function_calling(self) -> bool:
         return True

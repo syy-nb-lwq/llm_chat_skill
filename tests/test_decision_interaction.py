@@ -225,7 +225,7 @@ async def test_stale_decision_id_ignored_and_not_reapplied():
     host._resolve_pending_decision(tc)
     assert tc.decision_stale is True
     assert tc.decision_resolution is None
-    assert "pending_decision" not in host.context.metadata
+    assert host.context.metadata["pending_decision"]["decision_id"] == req.decision_id
     assert "decision_resolution" not in host.context.metadata
 
 
@@ -299,3 +299,87 @@ async def test_agent_handle_decision_then_resume(monkeypatch):
     assert constraints[-1] is not None
     assert "另存为新文件" in constraints[-1]["constraint_block"]
     assert "pending_decision" not in agent.context.metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["不要覆盖原文件", "请不要覆盖原文件", "取消", "换个话题"])
+async def test_negative_choice_never_reaches_planner_or_tools(monkeypatch, reply):
+    from unittest.mock import AsyncMock
+    from llm_chat_skill.core.runtime.agent import Agent
+
+    agent = Agent(session_id="s-decision-negative")
+    agent.context.metadata["pending_decision"] = _make_req().to_dict()
+    planner, dispatch = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(agent.manager, "plan", planner)
+    monkeypatch.setattr(agent.learning, "execute_dag", dispatch)
+    await agent.handle(reply)
+    planner.assert_not_awaited()
+    dispatch.assert_not_awaited()
+    assert "decision_resolution" not in agent.context.metadata
+    assert "pending_decision" not in agent.context.metadata
+
+
+@pytest.mark.asyncio
+async def test_policy_approval_only_applies_to_one_target(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from llm_chat_skill.agents.manager_types import IntentType, PlanResult
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.tools.base import ToolResult
+
+    agent = Agent(session_id="s-decision-approval")
+    first, other = tmp_path / "one.md", tmp_path / "two.md"
+    for path in (first, other):
+        path.write_text("original", encoding="utf8")
+
+    def plan(path):
+        return PlanResult(intent=IntentType.TASK, tool_tasks=[
+            {"id": "t1", "type": "write_file", "params": {"path": str(path)}},
+        ])
+
+    planner = AsyncMock(side_effect=[plan(first), plan(other), plan(other)])
+    execute = AsyncMock(return_value={"t1": ToolResult(success=True)})
+    monkeypatch.setattr(agent.manager, "plan", planner)
+    monkeypatch.setattr(agent.learning, "execute_dag", execute)
+    monkeypatch.setattr(agent, "_stream_answer", AsyncMock(return_value="完成"))
+    monkeypatch.setattr(agent, "_persist_turn", lambda tc: None)
+    await agent.handle("请更新报告")
+    first_card = agent.context.metadata["pending_decision"]
+
+    async def approve(card):
+        return await agent.handle(card["options"][1]["label"], client_meta={
+            "decision_id": card["decision_id"], "option_id": "b",
+        })
+
+    await approve(first_card)
+    second_card = agent.context.metadata["pending_decision"]
+    assert first_card["decision_id"] != second_card["decision_id"]
+    await approve(first_card)
+    assert agent.context.metadata["pending_decision"] == second_card
+    execute.assert_not_awaited()
+    await approve(second_card)
+    await approve(second_card)
+    assert planner.await_count == 3 and execute.await_count == 1
+    assert execute.await_args.args[0][0].params["path"] == str(other)
+
+
+@pytest.mark.asyncio
+async def test_replan_sends_card_without_dispatching_next_tool(monkeypatch):
+    from unittest.mock import AsyncMock
+    from llm_chat_skill.agents.manager_types import IntentType, PlanResult
+    from llm_chat_skill.core.runtime.agent import Agent
+    from llm_chat_skill.tools.base import ToolResult
+
+    agent = Agent(session_id="s-decision-replan")
+    planner = AsyncMock(side_effect=[
+        PlanResult(intent=IntentType.TASK, tool_tasks=[{"type": "read_file"}], goal_done=False),
+        PlanResult(intent=IntentType.TASK, tool_tasks=[{"type": "write_file"}],
+                   decision_request=_make_req().to_dict()),
+    ])
+    dispatch = AsyncMock(return_value={"t1": ToolResult(success=True)})
+    monkeypatch.setattr(agent.manager, "plan", planner)
+    monkeypatch.setattr(agent.learning, "execute_dag", dispatch)
+    events = []
+    await agent.handle("处理文件", on_event=lambda name, data: events.append(name))
+    assert dispatch.await_count == 1
+    assert events.count(EV_DECISION_REQUEST) == events.count("message_final") == 1
+    assert events[-1] == "message_final"

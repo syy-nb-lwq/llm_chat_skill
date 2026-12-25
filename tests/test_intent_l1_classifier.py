@@ -68,8 +68,12 @@ def test_prompt_contains_definitions_and_input():
     system = build_system_prompt()
     for label in IntentLabel:
         assert label.value in system
-    # 易混反例也要进提示词
-    assert "查看北京天气" in system
+    from llm_chat_skill.core.intents.intent_labels import INTENT_RULES, LABEL_DEFINITIONS
+
+    assert set(INTENT_RULES) == set(IntentLabel)
+    assert all(rule in system for rule in INTENT_RULES.values())
+    assert not any(example in system for spec in LABEL_DEFINITIONS
+                   for example in spec["examples"] if len(example) >= 6)
     assert "只输出一个 JSON 对象" in system
 
     prompt = build_intent_prompt("查一下厦门天气")

@@ -2,6 +2,12 @@
   <div class="app-container">
     <header class="header">
       <div class="brand">
+        <button class="mobile-nav" type="button" aria-controls="sidebar" :aria-expanded="menuOpen"
+                :aria-label="menuOpen ? '返回对话' : '打开菜单'" @click="menuOpen = !menuOpen">
+          <svg viewBox="0 0 20 20" width="20" height="20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none" aria-hidden="true">
+            <path :d="menuOpen ? 'M5 5l10 10M5 15L15 5' : 'M3 5h14M3 10h14M3 15h14'" />
+          </svg>
+        </button>
         <div class="brand-mark">SA</div>
         <div class="brand-text">
           <h1>Skill Agent</h1>
@@ -13,8 +19,8 @@
       </span>
     </header>
 
-    <main class="main-content">
-      <aside class="sidebar">
+    <main class="main-content" :class="{ 'menu-open': menuOpen }" @keydown.esc="menuOpen = false">
+      <aside id="sidebar" class="sidebar">
         <div class="sidebar-tabs">
           <button :class="{ active: activeTab === 'sessions' }" @click="activeTab = 'sessions'">💬 对话</button>
           <button :class="{ active: activeTab === 'tools' }" @click="activeTab = 'tools'">🔧 工具</button>
@@ -67,8 +73,12 @@
         :messages="messages"
         :busy="busy"
         :activity="activity"
+        :turn-start="currentTurn?.start || 0"
         :session-id="activeSessionId"
         @send="onSend"
+        :has-older="!!historyCursor"
+        @older="loadHistory(historyCursor)"
+        @cancel="cancelTurn"
         @decision="onDecisionChoice"
         @new-session="createSession"
         @feedback="sendFeedback"
@@ -86,6 +96,7 @@ import SkillManager from './components/SkillManager.vue'
 import SkillDrafts from './components/SkillDrafts.vue'
 import FlowPanel from './components/FlowPanel.vue'
 import ChatPanel from './components/ChatPanel.vue'
+import { turnProgress } from './turnProgress.js'
 import PatchReview from './components/PatchReview.vue'
 import EvolutionDashboard from './components/EvolutionDashboard.vue'
 import MemoryPanel from './components/MemoryPanel.vue'
@@ -97,6 +108,7 @@ export default {
   data() {
     return {
       isConnected: false,
+      menuOpen: false,
       activeTab: 'sessions',  // 默认显示会话列表（打开就想接着上次，或者开新的）
       tools: [],
       skills: [],
@@ -108,6 +120,10 @@ export default {
       // onSend 会把它置 -1，首个 message_delta 到达前（意图判别 + 规划，
       // 几秒到几十秒）busy 是 false —— 这时切会话，旧轮的 delta 会灌进新会话。
       turnInFlight: false,
+      historyVersion: 0,
+      historyCursor: null,
+      listVersion: 0,
+      historyTimer: null,
       loading: false,
       recentLearned: null,
       // 会话列表：库里有什么就显示什么（新→旧）
@@ -125,16 +141,8 @@ export default {
     busy() {
       return this.turnInFlight || this.pendingIndex >= 0
     },
-    /**
-     * 聊天区里显示的「这一轮 agent 做了什么」。
-     *
-     * 进行中取 currentTurn；刚收尾时 endTurn 会把它挪进 turns[0]，
-     * 这里接着用 turns[0] 的步骤 —— 否则回答一结束，进度卡片就凭空消失。
-     * 切会话 / 开新对话会清掉 turns，所以不会把上一轮的步骤带到别的会话里。
-     */
     activity() {
-      if (this.currentTurn) return this.currentTurn.steps
-      return this.turns.length ? this.turns[0].steps : []
+      return this.currentTurn?.steps || []
     },
   },
   mounted() {
@@ -142,6 +150,7 @@ export default {
     this.loadData()
   },
   beforeUnmount() {
+    this.invalidateHistory()
     // 原来只注销 3 个（而且注册用的是匿名箭头，off 根本对不上）——
     // 现在所有监听都经 _on 登记，卸载时统一摘掉。
     this._wsHandlers.forEach(([event, handler]) => wsService.off(event, handler))
@@ -174,24 +183,32 @@ export default {
     //
     // 会话内容是全量保留在后端的（docs/13：短期记忆 = 会话内容，不按 TTL 清理），
     // 所以这里只是“把已有的读回来”，不是重新生成。
-    async loadHistory() {
+    invalidateHistory() {
+      this.historyVersion++
+      clearTimeout(this.historyTimer)
+    },
+
+    async loadHistory(beforeSeq = 0) {
+      this.invalidateHistory()
+      const version = this.historyVersion
       const session = wsService.session
       if (!session || !session.session_id) return
       try {
-        const data = await sessionApi.messages(session.session_id)
+        const data = await sessionApi.messages(session.session_id, 200, beforeSeq)
+        if (version !== this.historyVersion || session.session_id !== this.activeSessionId || this.busy) return
         const restored = (data.messages || [])
           .filter((m) => m.role === 'user' || m.role === 'assistant')
           .map((m) => ({
             role: m.role,
             content: m.content || '',
             images: m.images || [],
+            usage: m.usage,
+            artifacts: m.artifacts || [],
           }))
-        // 只有当当前没有正在进行的对话时才覆盖 ——
-        // 否则可能在“刚发出一条消息”和“历史返回”之间打架
-        if (restored.length > 0 && this.messages.length === 0) {
-          this.messages = restored
-          this.pendingIndex = -1
-        }
+        this.historyCursor = data.next_before_seq
+        this.messages = beforeSeq ? [...restored, ...this.messages] : restored
+        // 重连时上一轮可能还在服务端执行，等落库后再读一次。
+        if (data.busy && !beforeSeq) this.historyTimer = setTimeout(() => this.loadHistory(), 1500)
       } catch (e) {
         // 404/400 都只是“还没历史”，不打扰用户
         if (e.status === 404 || e.status === 400) return
@@ -213,9 +230,26 @@ export default {
         this.loadSessions()
       })
       this._on(EV.DISCONNECTED, () => {
+        this.invalidateHistory()
+        this.pendingIndex = -1
+        this.endTurn()
         this.isConnected = false
         // 断线后这一轮收不到 final 了，必须放开，否则再也切不了会话
         this.turnInFlight = false
+      })
+
+      this._on(EV.TURN_CANCELLED, (payload) => {
+        if (payload.client_id !== wsService.session?.client_id) return
+        this.addStep('cancelled', {})
+        const msg = { role: 'system', content: '已停止生成。已提交的外部操作可能仍会生效。' }
+        this.attachTurn(msg, payload)
+        this.messages.push(msg)
+        this.pendingIndex = -1
+        this.turnInFlight = false
+        this.endTurn()
+      })
+      this._on(EV.TURN_QUEUED, () => {
+        if (this.busy) this.messages.push({ role: 'system', content: '正在排队，等待上一轮结束' })
       })
 
       // 流转事件
@@ -269,6 +303,17 @@ export default {
       }
     },
 
+    // 气泡仅保留摘要，不把工具结果和参数长期挂在聊天区。
+    attachTurn(message, payload) {
+      if (payload.usage) message.usage = payload.usage
+      if (!this.currentTurn) return
+      const summary = turnProgress(this.currentTurn.steps)
+      if (summary.rows.length || summary.outcome) {
+        message.progress = summary
+        message.elapsed = Date.now() - this.currentTurn.start
+      }
+    },
+
     // 结束当前轮次
     endTurn() {
       if (this.currentTurn) {
@@ -313,6 +358,10 @@ export default {
     },
 
     handleMessageDelta(payload) {
+      if (this.currentTurn && !this.currentTurn.replying) {
+        this.currentTurn.replying = true
+        this.addStep('reply_started', {})
+      }
       // 消息增量，添加到聊天区域
       if (this.pendingIndex < 0 || this.messages[this.pendingIndex]?.role !== 'assistant') {
         this.messages.push({ role: 'assistant', content: '' })
@@ -333,10 +382,14 @@ export default {
       }
       if (this.pendingIndex >= 0 && payload.content) {
         this.messages[this.pendingIndex].content = payload.content
+        this.attachTurn(this.messages[this.pendingIndex], payload)
         // 带上 execution_id —— 前端靠它把 👍/👎 关联到具体那条回答
         this.messages[this.pendingIndex].execution_id = payload.execution_id || ''
         // 产物(文件/视频)—— 以前只在后端工作区里,用户看不到
         this.messages[this.pendingIndex].artifacts = payload.artifacts || []
+      }
+      if (payload.saved === false) {
+        this.messages.push({ role: 'system', content: '本轮部分消息未能保存，刷新前请复制需要保留的内容。' })
       }
       this.pendingIndex = -1
       this.turnInFlight = false
@@ -356,7 +409,10 @@ export default {
     },
 
     handleError(payload) {
-      this.messages.push({ role: 'system', content: '错误: ' + (payload.message || '') })
+      const msg = { role: 'system', content: '错误: ' + (payload.message || '') }
+      if (this.currentTurn) this.addStep('error', {})
+      this.attachTurn(msg, payload)
+      this.messages.push(msg)
       this.pendingIndex = -1
       this.turnInFlight = false
       this.endTurn()
@@ -364,6 +420,7 @@ export default {
 
     // 澄清请求:把候选项挂到当前助手气泡上(前端渲染成可点选的按钮)
     handleClarification(payload) {
+      this.addStep('clarification_request', {})
       const options = (payload && payload.options) || []
       if (this.pendingIndex >= 0 && this.messages[this.pendingIndex]?.role === 'assistant') {
         this.messages[this.pendingIndex].clarification = {
@@ -381,6 +438,7 @@ export default {
 
     // 决策卡:按 decision_id 幂等挂到当前助手气泡上（重连/重放不重复渲染）
     handleDecisionRequest(payload) {
+      this.addStep('decision_request', {})
       const did = payload && payload.decision_id
       if (!did) return
       const exists = this.messages.some((m) => m.decision && m.decision.decision_id === did)
@@ -437,7 +495,13 @@ export default {
       setTimeout(() => { this.recentLearned = null }, 4000)
     },
 
+    cancelTurn() {
+      if (this.busy && this.isConnected) wsService.cancelTurn()
+    },
+
     onSend(text, images, decisionMeta = null) {
+      if (this.busy || !this.isConnected) return
+      this.invalidateHistory()
       // images: 用户这一轮粘贴/上传的图片（只放路径，base64 由后端读文件时现拼）
       this.messages.push({ role: 'user', content: text, images: images || [] })
       this.pendingIndex = -1
@@ -450,20 +514,25 @@ export default {
 
     /** 拉会话列表（新→旧）。每条带 title，标题由后端从首条用户消息生成 */
     async loadSessions() {
+      const version = ++this.listVersion
       this.sessionsLoading = true
       try {
         const data = await sessionApi.list()
-        this.sessions = data.sessions || []
+        if (version === this.listVersion) this.sessions = data.sessions || []
       } catch (e) {
         // 列表拉不到不影响聊天，只是侧栏空着
         console.warn('[Sessions] 列表加载失败:', e)
       } finally {
-        this.sessionsLoading = false
+        if (version === this.listVersion) this.sessionsLoading = false
       }
     },
 
     /** 清掉当前这屏对话（不动库里的数据） */
     clearConversation() {
+      this.menuOpen = false
+      this.invalidateHistory()
+      this.isConnected = false
+      this.historyCursor = null
       this.messages = []
       this.turns = []
       this.currentTurn = null
@@ -481,6 +550,7 @@ export default {
      * 同一个连接（topic 是按连接走的），新会话界面里会冒出上一条回答的尾巴。
      */
     async selectSession(sessionId) {
+      this.menuOpen = false
       if (this.busy) return
       if (sessionId === this.activeSessionId) return
       this.clearConversation()
@@ -522,6 +592,8 @@ export default {
         }
       }
 
+      this.listVersion++
+      this.sessionsLoading = false
       const wasActive = sessionId === this.activeSessionId
       const remaining = this.sessions.filter((s) => s.session_id !== sessionId)
       this.sessions = remaining
@@ -661,4 +733,19 @@ export default {
   overflow-y: auto;
   padding: 8px 14px 14px;
 }
+.mobile-nav { display: none; }
+@media (max-width: 850px) {
+  .app-container { height: 100dvh; padding: 6px 8px 8px; }
+  .header { padding: 4px 4px 10px; }
+  .mobile-nav {
+    display: grid; place-items: center; width: 36px; height: 36px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; color: var(--text);
+  }
+  .brand-sub { display: none; }
+  .sidebar { display: none; width: 100%; }
+  .menu-open .sidebar { display: flex; }
+  .menu-open .chat-area { display: none; }
+}
+@media (max-width: 355px) { .brand-mark { display: none; } }
 </style>

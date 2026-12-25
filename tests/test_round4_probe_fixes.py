@@ -35,7 +35,9 @@ def test_l1_prompt_explicit_remember_is_task():
 
     block = build_definitions_block()
     assert "请记住：以后回答都用简体中文，而且不要用 emoji" in block
-    assert "只有没要求记住的输出偏好才算 chitchat" in build_system_prompt()
+    from llm_chat_skill.core.intents.intent_labels import INTENT_RULES, IntentLabel
+    assert INTENT_RULES[IntentLabel.CHITCHAT] in build_system_prompt()
+    assert "请记住：以后回答都用简体中文" not in build_system_prompt()
 
 
 @pytest.mark.asyncio
@@ -85,9 +87,9 @@ def test_plan_rules_forbid_tools_for_explicit_remember():
     """「请记住…」由系统自动写长期记忆，不规划工具、不写 md 文件。"""
     from llm_chat_skill.agents.prompts import PLAN_RULES
 
-    assert "请记住 / 记住…偏好" in PLAN_RULES
+    assert "记忆系统" in PLAN_RULES
     assert "自动写入" in PLAN_RULES
-    assert "不要用 `python_exec` 写 `agent_preferences.md`" in PLAN_RULES
+    assert "不读写工作区文件模拟记忆" in PLAN_RULES
 
 
 # ===== P2-1: 交付物校验覆盖 uploads/ =====
@@ -152,7 +154,7 @@ def test_plan_prompt_forbids_reading_legacy_md_for_memory_questions():
     from llm_chat_skill.agents.prompts import PLAN_RULES
 
     assert "不要调用任何工具" in PLAN_RULES
-    assert "agent_preferences.md" in PLAN_RULES
+    assert "画像回顾" in PLAN_RULES and "forget_memory" in PLAN_RULES
 
 
 # ===== P2-3: 教学一次成技能（工具名映射 + 未知工具过滤）=====

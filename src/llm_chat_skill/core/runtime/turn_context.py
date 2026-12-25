@@ -44,9 +44,9 @@ class TurnContext:
     #: 前端附带的交互元数据（如决策卡 decision_id / option_id），旧客户端可为空
     client_meta: Dict[str, Any] = field(default_factory=dict)
 
-    #: 事件派发器（同步闭包，内部把异步回调塞进 `pending_async` 串行执行）
+    #: 本轮有序事件发送器
     emit: Callable[[str, dict], None] = field(default=lambda event, payload: None)
-    #: 待 drain 的异步回调队列。顺序即事件顺序，不允许并发执行
+    #: 额外的异步收尾工作（如用户纠正重评）
     pending_async: List[Any] = field(default_factory=list)
 
     #: 本轮 trace（`core/trace.py`），失败时为 None 也不影响主链
@@ -60,13 +60,23 @@ class TurnContext:
     #: 从用户输入里抽出的实体（供 Skill DAG 的 `${user_input.city}` 之类占位）
     entities: Dict[str, Any] = field(default_factory=dict)
 
-    #: **最后一轮**实际执行的 ToolTask 列表 —— critic 要靠它拿真实工具名 /
-    #: retry / fallback，所以不能只看首轮计划
+    #: 仅记录实际派发的最近一批任务，供手动重试和重启恢复使用。
+    retry_tasks: List[Dict[str, Any]] = field(default_factory=list)
+    #: 所有轮次的工具规格，使用与 tool_results 一致的跨轮编号。
     planned_tasks: List[Any] = field(default_factory=list)
     #: 工具返回（key 是 task_id）
     tool_results: Dict[str, Any] = field(default_factory=dict)
     #: 目标循环的结果（`core/goal_runner.GoalRun`），含 completed / rounds / explanation
     goal: Any = None
+
+    cancelled: bool = False
+    decision_reply: str = ""
+    decision_request: Any = None
+    decision_resolution: Any = None
+    decision_stale: bool = False
+    policy_scope: Optional[str] = None
+    approved_scope: Optional[str] = None
+    waiting_decision: Any = None
 
     #: 本轮最终回答。`finally` 里靠它记 reply_chars —— 所有提前 return
     #: 的路径都必须先回填，否则 trace 会显示"回复 0 字"

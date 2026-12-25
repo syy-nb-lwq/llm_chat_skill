@@ -21,6 +21,8 @@ from llm_chat_skill.core.runtime.identity import IdentityContext
 from llm_chat_skill.core.memory.memory import get_memory_store
 from llm_chat_skill.core.memory.memorykit import get_memory
 from llm_chat_skill.core.runtime.turn_context import TurnContext
+from llm_chat_skill.infra.token_usage import background_task, track_turn_usage
+from llm_chat_skill.core.runtime.turn_events import TurnEvents, send_event
 from llm_chat_skill.infra.config import config
 from llm_chat_skill.core.runtime.events import (
     EV_ERROR,
@@ -90,6 +92,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
         self.identity: Optional[IdentityContext] = None
         self.execution_id: str = ""
         self.turn_id: str = ""
+        self.last_usage = None
 
         self.manager = ManagerAgent()
         self.learning = LearningAgent()
@@ -440,57 +443,14 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
         tc.trace = trace
 
     def _make_emitter(self, on_event, pending_async: list):
-        """把一轮的事件派发器做成闭包。
-
-        规则：
-        - 同步 `on_event`：直接调
-        - 异步 `on_event`：把协程挂到 `pending_async`，由 `_drain_pending` 按顺序 await
-          （不能 ensure_future 直接调度，否则回调会并发执行、事件乱序）
-        """
-        def emit(event: str, payload: dict):
-            """派发事件。
-            - 同步 on_event: 直接调用
-            - 异步 on_event: 创建 future + 串行 await(由 _drain_pending 完成)
-              不能用 ensure_future 调度,否则 sleep 0.01s 的回调会并发跑、append 乱序。
-            """
-            # 最终回答带上 execution_id —— 前端要靠它把「👍/👎」关联到具体那条回答
-            if event == "message_final" and self.execution_id:
-                payload = {**payload, "execution_id": self.execution_id,
-                           "turn_id": self.turn_id}
-            if on_event is None:
-                return
-            if not asyncio.iscoroutinefunction(on_event):
-                try:
-                    on_event(event, payload)
-                except Exception as exc:
-                    downgrade(exc, where='core/agent.py')
-                return
-            try:
-                # 把"调用 on_event 并返回结果"包装成 future
-                fut: asyncio.Future = asyncio.Future()
-
-                async def _wrap():
-                    try:
-                        await on_event(event, payload)
-                        if not fut.done():
-                            fut.set_result(None)
-                    except Exception as e:
-                        if not fut.done():
-                            fut.set_exception(e)
-
-                # 关键:不立即 schedule _wrap,挂到 pending,等 drain 时串行 await。
-                # 用一个 _deferred 协程持有 _wrap 引用,让 event loop 在 await 时才启动。
-                async def _deferred():
-                    await _wrap()
-
-                # 保存 _deferred 协程本身,drain 时用 ensure_future 启动并 await
-                pending_async.append(_deferred())
-            except Exception as exc:
-                downgrade(exc, where='core/agent.py')
-        return emit
+        turn_id = self.turn_id
+        return TurnEvents(
+            on_event, self.execution_id, turn_id,
+            unsaved=lambda: bool(turn_id and getattr(self, "_unsaved_turn", None) == turn_id),
+        )
 
     async def _drain_pending(self, pending_async: list) -> None:
-        """按 emit 顺序串行 await 所有 pending 任务。"""
+        """等待本轮额外的收尾任务。"""
         while pending_async:
             batch = pending_async[:]
             pending_async.clear()
@@ -516,7 +476,11 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
         """流式生成回答，同时记录「首 token 延迟」与「生成长度」。"""
         from llm_chat_skill.core.runtime.trace import STAGE_FIRST_TOKEN, STAGE_GENERATE
 
-        from llm_chat_skill.core.runtime.answer_filter import ToolCallFilter
+        from llm_chat_skill.core.runtime.answer_filter import (
+            ToolCallFilter, single_total_reply, wants_single_total,
+        )
+
+        single_total = not goal_note and wants_single_total(user_input)
 
         buf = []
         gen_start = time.perf_counter()
@@ -538,10 +502,15 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
                     trace.since(STAGE_FIRST_TOKEN, turn_start)
                     first_seen = True
                 buf.append(safe)
-                emit(EV_MESSAGE_DELTA, {"delta": safe})
+                if not single_total:
+                    await send_event(emit, EV_MESSAGE_DELTA, {"delta": safe})
         for safe in answer_filter.flush():
             buf.append(safe)
-            emit(EV_MESSAGE_DELTA, {"delta": safe})
+            if not single_total:
+                await send_event(emit, EV_MESSAGE_DELTA, {"delta": safe})
+        if single_total:
+            buf = [single_total_reply("".join(buf))]
+            await send_event(emit, EV_MESSAGE_DELTA, {"delta": buf[0]})
         if trace is not None:
             trace.since(STAGE_GENERATE, gen_start)
         return self._ensure_answer("".join(buf))
@@ -561,6 +530,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
             client_meta=dict(client_meta or {}),
         )
 
+    @track_turn_usage
     async def handle(
         self,
         user_input: str,
@@ -568,15 +538,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
         images: Optional[List[Dict[str, Any]]] = None,
         client_meta: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """跑一轮对话。
-
-        这里只表达"这一轮怎么走"：准备 → 规划 → 分流 → 执行 → 生成 → 落库 → 收尾。
-        每一步的实现都在对应的 stage 方法里，跨 stage 的状态全在 `TurnContext` 上 ——
-        不再靠闭包捕获十几个局部变量（那正是它以前拆不动的原因）。
-
-        `images` 是用户这一轮粘进来的图片（只放路径）。规划和回答两层都会
-        把它转成多模态 content —— 规划层要"看得见图"才知道该调什么工具。
-        """
+        """编排一轮对话。图片按路径传给规划和回答阶段。"""
         tc = self._new_turn_context(user_input, images, client_meta)
         # `_begin_turn` 也必须在 try 内 —— 它会设置 exec context token、
         # 创建工作记忆。若它抛异常而 finally 没跑，这些副作用就泄漏到下一轮。
@@ -585,25 +547,21 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
             tc.emit = self._make_emitter(on_event, tc.pending_async)
             self._install_global_emitter(tc)
 
+            if tc.decision_reply:
+                return self._finish_decision_reply(tc)
             await self._plan_turn(tc)
-
-            # 意图不明 → L3 澄清；需要拍板 → 决策卡（均零工具调用）
             if await self._handle_early_exits(tc):
                 return tc.answer
-
-            # 本轮正常推进 → 澄清计数归零。
-            # 限制的是**连续**澄清:用户答完能问出结果,就允许下一轮再问。
             self._reset_clarify_state()
-
-            # 快捷意图：闲聊 / 教导 / 重试 各自是一个 stage
             quick = await self._handle_quick_intents(tc)
             if quick is not None:
-                # finally 里的 _finish_trace 用 `ans` 记 reply_chars ——
-                # 快捷意图的回答必须回填，否则 trace 显示"回复 0 字"。
                 tc.answer = quick
                 return tc.answer
 
             await self._execute_goal_loop(tc)
+            if tc.waiting_decision:
+                tc.answer = await self._handle_decision(tc, tc.waiting_decision)
+                return tc.answer
 
             # 循环中途才发现"缺关键信息"：走澄清层，而不是让回答层硬编。
             if tc.plan is not None and tc.plan.intent == IntentType.CLARIFY:
@@ -614,6 +572,10 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
             self._persist_turn(tc)
             return tc.answer
 
+        except asyncio.CancelledError:
+            tc.cancelled = True
+            tc.error = "cancelled"
+            raise
         except Exception as e:
             self.logger.error("Agent", f"ERROR: {e}")
             tc.emit(EV_ERROR, {"message": str(e)})
@@ -635,7 +597,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
             from llm_chat_skill.core.runtime.event_bus import set_emitter
 
             async def _async_emit(event: str, payload: dict):
-                tc.emit(event, payload)
+                await send_event(tc.emit, event, payload)
 
             set_emitter(_async_emit)
         except Exception as exc:
@@ -737,7 +699,7 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
             coro: 协程对象。**调度失败时会被 close**，否则留下 never awaited 告警。
         """
         try:
-            task = asyncio.create_task(coro, name=f"bg:{label}")
+            task = background_task(coro, name=f"bg:{label}")
         except (RuntimeError, TypeError) as exc:
             try:
                 coro.close()
@@ -826,7 +788,9 @@ class Agent(FeedbackMixin, MemoryPersistenceMixin, DecisionMixin, QuickIntentMix
         except Exception as exc:
             downgrade(exc, where='core/agent.py')
 
-        # 统一 await 所有异步 emit,保证事件按 emit 顺序完成
+        if isinstance(tc.emit, TurnEvents):
+            await tc.emit.finish(cancelled=tc.cancelled)
+        # 兼容轮首创建的纠正重评任务。
         if tc.pending_async:
             results = await asyncio.gather(*tc.pending_async, return_exceptions=True)
             for r in results:

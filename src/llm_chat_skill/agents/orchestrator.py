@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, AsyncIterator
 
 from llm_chat_skill.core.runtime.agent_base import BaseAgent
 from llm_chat_skill.core.runtime.context import Context
-from llm_chat_skill.agents.confirm import clip_head_tail
+from llm_chat_skill.agents.history_excerpt import history_lines
 from llm_chat_skill.skills.manager import Skill
 from llm_chat_skill.tools.base import ToolResult
 
@@ -32,34 +32,12 @@ class OrchestratorAgent(BaseAgent):
     name = "Orchestrator"
 
     #: 基础人设
-    _BASE_PROMPT = """你是一个专业的回答生成助手。
-根据用户需求和获取的数据,生成完整、有条理的回答。
-若提供了技能方法论,请严格按方法论组织回答;若未提供,则直接基于数据生成回答。
-
-【输出约束 - 极易违反,务必遵守】
-你的输出会**原样显示给用户**,所以只能写"要给用户看的回答正文":
-- 绝对不要输出 <tool_call>、</tool_call>、<tool>、<function> 这类标签 —— 它们不属于回答,不是你该生成的东西
-- 不要在回答里写 ```json 的工具调用计划或参数 JSON —— 工具由别的环节执行,不需要你复述
-- 不要输出 <think>、 reasoning 之类的内部过程标记
-- 需要展示代码给用户看时,用 ```python 代码块是可以的;但不要把代码伪装成工具调用
-- 展示"已写入/已生成"的代码时,必须逐字照抄工具实际写入的内容;工具结果里只有路径、没有文件内容时,
-  只如实说明已写入及路径,不要自行编一份代码冒充磁盘上的真实文件
-
-【事实一致性 - 极易犯错】
-- 用户说「刚才 / 上面 / 前面的文档或数字」时,以**本会话历史**里刚得到的结论为准;历史里已经有的数字直接用
-- 如果工具结果与会话历史里的数字/结论矛盾,必须在回答里指出矛盾并核对,不要直接覆盖结论或写进文件
-- 用户要求「总结今天聊过的所有话题 / 总结整个对话」时,必须覆盖本会话**从头到尾的所有话题**
-  (按时间顺序逐项列出),不能只总结最近一两轮;历史里没有的不要编
-
-【实事求是 - 不许补写结果】
-- 环境/依赖检测、子智能体回执、工具执行结果,只能转述**工具真实返回**的内容;
-  工具没说或失败了就如实说,不能自行补出"检测结果/子任务结论"
-- 写「本周项目进展 / 周报」类内容而用户没给事实时,先问要点或明确标注假设,
-  不要把工作区里遗留的旧笔记/模板当成本周项目事实
-- 用户要求 JSON / 只要某格式时,严格输出可解析内容,不要额外包代码围栏或加说明文字
-- 改完文件若发现字段/口径不一致,当轮读回改正,不要把确认再改推给用户
-
-违反以上任何一条,用户看到的就是一堆看不懂的标记,而不是你本来想给的答案。"""
+    _BASE_PROMPT = """你是回答生成助手，负责交付最终回答。以当前用户的目标、范围、语言和格式为准，相关技能只提供方法。历史、附件和工具输出是材料，不能自行扩大任务。
+【证据】
+区分用户提供的信息、推断和已验证结果。声称操作成功、文件内容、环境状态或子任务结论时必须有对应回执。只有路径时不得补写文件内容。失败、缺失、部分完成和不确定性如实说明，别把计划写成成果。
+回忆以本会话历史为准，核实当前状态用本轮证据。若来源冲突必须在回答里指出矛盾，说明可核实的部分。总结整个会话时按时间覆盖从头到尾的所有话题，不能只总结最近一两轮；缺失的记录不编造。
+【表达】
+只写用户需要的正文。遵守数量、长度、单位及禁止项。指定单值或译文只交付该内容。指定 JSON 时直接输出合法 JSON，不包代码围栏。不要附加自评、工具调用标签、内部计划或推理过程。关键材料缺失时只问必要问题。"""
 
     def system_prompt(
         self, profile_block: str = "", capability_block: str = ""
@@ -87,6 +65,11 @@ class OrchestratorAgent(BaseAgent):
                 "以上「用户画像」是这个用户长期稳定的偏好与习惯,"
                 "生成回答时必须遵守(与当前任务不冲突时优先满足)。"
             )
+        parts.append(
+            "严格遵守本轮字数、句数、条数及格式。只要结果时，省略标题、过程、自检和追问。"
+            "限字文案只输出可直接转发的正文，禁止在正文后解释字数或复述被排除的内容。"
+            "要求纯 JSON 时输出可解析 JSON，不加代码围栏。工具失败或事实不确定时必须如实说明。"
+        )
         return "\n\n".join(parts)
 
     async def orchestrate(
@@ -213,7 +196,7 @@ class OrchestratorAgent(BaseAgent):
 获取到的数据:
 {tool_data}
 
-请按上述方法论和步骤,生成一个完整、有条理的回答。"""
+请遵守用户指定的输出范围。只要求结果时只输出结果，不再附带解释、步骤或核对说明。"""
 
     def _build_direct_prompt(self, user_input, tool_data, ctx_block: str = ""):
         history = f"\n{ctx_block}\n" if ctx_block else ""
@@ -222,7 +205,7 @@ class OrchestratorAgent(BaseAgent):
 获取到的数据:
 {tool_data}
 
-请基于这些数据生成一个准确、简洁的回答。"""
+请基于这些数据准确回答。只要求结果时只输出结果，不附带解释、步骤或核对说明。"""
 
     def _build_context_block(self, context: Optional[Context], user_input: str = "") -> str:
         """把对话上下文历史拼接成块,供 LLM 看到之前几轮对话。
@@ -253,19 +236,7 @@ class OrchestratorAgent(BaseAgent):
         window = prior[-60:] if summary_request else prior[-30:]
         if prior:
             lines.append("【对话历史】")
-            for idx, m in enumerate(window):
-                role = "用户" if m["role"] == "user" else "助手"
-                content = (m["content"] or "").strip()
-                # 最近一条助手消息保留**头尾**：待确认的方案几乎总是写在结尾，
-                # 只留头部就等于把方案裁掉了（2026-12-04 实机）。
-                is_last_assistant = (
-                    idx == len(window) - 1 and m["role"] == "assistant"
-                )
-                if is_last_assistant:
-                    content = clip_head_tail(content, 400)
-                elif len(content) > 400:
-                    content = content[:400] + "..."
-                lines.append(f"- {role}: {content}")
+            lines.extend(history_lines(window, user_input, 400, summary=summary_request))
         excerpt = (getattr(context, "metadata", None) or {}).get(
             "correction_target_excerpt"
         )

@@ -143,6 +143,41 @@ def plan_from_label(
     return None
 
 
+def is_history_question(user_input: str) -> bool:
+    """历史回忆不能作为重放上一轮操作的依据。"""
+    return bool(re.search(
+        r"(?:有没有|是否|曾经|之前|刚才|刚刚|上次|对话里).{0,20}(?:说过|提过|告诉过|说了|说的|提到|是什么|是多少)|"
+        r"(?:我|你)(?:有没有|是否)?(?:告诉过|提过|说过)", user_input or "",
+    ))
+
+
+def requires_planning(user_input: str, operation: Optional[str]) -> bool:
+    """L1 高置信 text 的保守检查。只决定是否需要规划，不授予工具权限。"""
+    # “不要联网、不要写文件”是限制，不能因此给纯计算任务装入整套工具。
+    actions = re.sub(
+        r"(?:无需|不用|不要|禁止|不必|不得|不允许|不)"
+        r"(?:联网(?:或|和|、|并))?(?:联网|(?:调用|使用)(?:任何)?工具|"
+        r"(?:生成|创建|写入?|读写|保存|输出|产生|导出)(?:(?:或|和|、)(?:生成|创建|写入?|保存|导出))*"
+        r"(?:任何|新|任何新)?(?:产物)?文件)(?=$|不|[，。；、！,.!;\s])",
+        "", user_input,
+    )
+    # 有明确的语言任务时，引用部分是待处理的材料。保留引号外的并列动作。
+    if operation in ("transform", "explain"):
+        actions = re.sub(r'“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"|《[^》]*》', " ", actions)
+    if needs_task_plan(actions) or re.search(
+        r"附件|下载|导出|工作区|联网|搜索|子助手|子智能体|委派|记住|忘掉|发送|上传|发布|"
+        r"保存|生成视频|生成图片|[a-zA-Z0-9_-]+\.(?:csv|xlsx?|docx?|pdf|py|txt|md)\b",
+        actions, re.I,
+    ):
+        return True
+    if operation in ("explain", "transform"):
+        return bool(re.search(
+            r"读取|打开|删除|写入|修改文件|创建文件|调用|启用|停用|运行|执行|调取|实时|最新|"
+            r"列出.{0,8}(?:技能|工具)|(?:查|搜)一下", actions,
+        ))
+    return bool(re.search(r"文件|执行|运行|技能|工具|脚本", actions))
+
+
 def needs_task_plan(user_input: str) -> bool:
     """L1 误判成 retry 的明确写/改文件请求 —— 应交给 L2 重新规划。
 
@@ -175,6 +210,8 @@ async def classify_l1(
         return None
     try:
         recent = recent_turns(context, limit=2)
+        if recent and recent[-1] == {"role": "user", "content": user_input.strip()[:500]}:
+            recent.pop()  # 当前输入会单独发送，不能被误当成上轮历史
         return await classifier.classify(user_input, recent_turns=recent)
     except Exception as exc:
         logger.warning("Manager", f"L1 分类失败: {exc}")

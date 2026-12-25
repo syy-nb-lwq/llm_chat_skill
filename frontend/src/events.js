@@ -40,6 +40,8 @@ export const EV = Object.freeze({
   TOOL_PROPOSED: 'tool_proposed',
   TOOL_PUBLISHED: 'tool_published',
   TOOL_RESULT: 'tool_result',
+  TURN_CANCELLED: 'turn_cancelled',
+  TURN_QUEUED: 'turn_queued',
 })
 
 export const STREAM_EVENTS = Object.freeze([
@@ -70,6 +72,8 @@ export const STREAM_EVENTS = Object.freeze([
   'tool_call',
   'tool_error',
   'tool_result',
+  'turn_cancelled',
+  'turn_queued',
 ])
 
 export const AUDIT_EVENTS = Object.freeze([
@@ -125,4 +129,6 @@ export const ALL_EVENTS = Object.freeze([
   'tool_proposed',
   'tool_published',
   'tool_result',
+  'turn_cancelled',
+  'turn_queued',
 ])

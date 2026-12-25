@@ -1,10 +1,12 @@
 """BaseAgent - 所有 Agent 的基类,统一 LLM 调用"""
+import asyncio
 import json
 import re
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, Optional
 
 from llm_chat_skill.infra.llm import get_llm_client
+from llm_chat_skill.infra.token_usage import tracking_usage
 from llm_chat_skill.infra.logger import get_logger
 from llm_chat_skill.core.policy.exception_policy import downgrade
 
@@ -208,7 +210,7 @@ class BaseAgent(ABC):
 
         比非流式强在两点（见 `core/stream_json.py` 的模块说明）：
 
-        1. 根对象一闭合就停读，不等模型多吐的解释；
+        1. 根对象一闭合就停止解析，计量时短暂等候用量尾帧；
         2. JSON 尾部被截断时，把已经闭合的 tool_task 捞回来照常执行，
            而不是整段判失败再来一次（重试一次 ≈ 8s，p90 的主因）。
 
@@ -235,7 +237,18 @@ class BaseAgent(ABC):
                         except Exception as exc:
                             downgrade(exc, where="core/agent_base.py::on_task")
                 if parser.done:
-                    break          # 够了，别再等后面的话
+                    if tracking_usage():
+                        # 模型可能在 JSON 之后才发送 usage。只消费有限尾帧，不再解析或触发工具。
+                        async def drain_usage():
+                            for _ in range(16):
+                                if await anext(stream, None) is None:
+                                    return
+
+                        try:
+                            await asyncio.wait_for(drain_usage(), timeout=1.0)
+                        except (TimeoutError, asyncio.TimeoutError, OSError, RuntimeError) as exc:
+                            downgrade(exc, where="agent_base.stream_usage")
+                    break
         finally:
             # 提前 break 时把上游生成器关掉，否则连接与任务会挂着
             aclose = getattr(stream, "aclose", None)

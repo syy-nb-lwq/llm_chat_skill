@@ -141,7 +141,9 @@ def test_l1_retry_definition_excludes_new_parameter_corrections():
     block = build_definitions_block()
     assert "1.8 米 80 公斤" in block
     assert "不是 retry" in block
-    assert "纠正并带新参数" in build_system_prompt()
+    from llm_chat_skill.core.intents.intent_labels import INTENT_RULES, IntentLabel
+    assert INTENT_RULES[IntentLabel.RETRY] in build_system_prompt()
+    assert "1.8 米 80 公斤" not in build_system_prompt()
 
 
 def test_plan_rules_replan_on_new_parameters():

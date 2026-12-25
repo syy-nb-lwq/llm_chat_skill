@@ -31,6 +31,8 @@ def _message_payload(m) -> dict:
         "content": content,
         "created_at": m.created_at,
         "images": images,
+        **({"usage": m.usage} if getattr(m, "usage", None) else {}),
+        **({"artifacts": m.artifacts} if getattr(m, "artifacts", None) else {}),
     }
 
 
@@ -60,22 +62,8 @@ async def list_sessions():
     }
 
 @router.get("/api/session/messages")
-async def get_my_session_messages(request: Request, limit: int = 200):
-    """取**当前用户当前会话**的消息 —— 前端刷新后恢复对话用。
-
-    **为什么不用 `/api/sessions/{sid}/messages`**:那条是管理员接口
-    (`require_auth` 验的是 owner token)。普通前端只有会话令牌,没有 owner token,
-    一旦配了 `OWNER_TOKEN`,前端就取不到自己的历史了。
-
-    session_id 从 query 参数取（本地单用户，无越权问题）。
-
-    **为什么从 `reset_at_seq` 之后开始取**：reset 的语义是"忘掉之前的内容"。
-    Agent 侧恢复时一直按这个点过滤（`skip_before = max(cover, reset_at)`），
-    但这里原先不过滤 —— 于是点「新对话」后界面清空，**一刷新旧对话全回来了**，
-    而模型其实什么都不记得。用户接着问"刚才那个"，模型答不上来。
-    过滤放在 SQL 里（`from_seq`），不能取完再筛：reset 前消息一多，
-    先 `LIMIT` 会把新消息挤出窗口，表现为"重置后新说的话也看不见"。
-    """
+async def get_my_session_messages(request: Request, limit: int = 200, before_seq: int = 0):
+    """恢复最近一页消息，只包含最后一次 reset 之后的内容，按时间正序返回。"""
     from llm_chat_skill.core.memory.memorykit import get_memory
 
     session_id = _session_id_from_request(request)
@@ -88,13 +76,22 @@ async def get_my_session_messages(request: Request, limit: int = 200):
         # 会话还没落盘(全新会话)—— 空历史比 404 更合适,前端不用特殊处理
         return {"session_id": session_id, "messages": [], "count": 0}
 
-    msgs = short_term.messages(
+    from llm_chat_skill.core.runtime.session import sessions
+
+    page_size = max(0, min(limit, 1000))
+    msgs = short_term.recent_messages(
         session_id,
-        limit=max(0, min(limit, 1000)),
+        limit=page_size + 1 if page_size else 0,
+        before_seq=before_seq,
         from_seq=short_term.reset_at_seq(session_id),
     )
+    has_more = bool(page_size and len(msgs) > page_size)
+    if has_more:
+        msgs = msgs[1:]
     return {
         "session_id": session_id,
+        "next_before_seq": msgs[0].seq if has_more else None,
+        "busy": sessions.busy(session_id),
         "count": len(msgs),
         "messages": [_message_payload(m) for m in msgs],
     }
@@ -128,13 +125,13 @@ async def delete_session(session_id: str):
     上传的原始文件一并删掉 —— 它们在 `memory/uploads/<session>/` 下，
     只属于这条会话；会话没了，这些文件不会再被任何路径引用到。
     """
-    from llm_chat_skill.core.memory.memorykit import get_memory
+    from llm_chat_skill.core.runtime.session import SessionClosing
+    from llm_chat_skill.core.runtime.session_service import session_service
 
-    ok = get_memory().short_term.delete_session(session_id)
-    # 清理排在 404 之前：`delete_session` 靠 session_messages 的删除行数判断
-    # "删到了没有"，会话一条消息都没有时它会返回 False —— 但那种会话
-    # 照样可能有上传文件（新开会话、传完文件、一句话没说就删）。
-    _purge_upload_dir(session_id)
+    try:
+        ok = await session_service.delete(session_id, _purge_upload_dir)
+    except SessionClosing as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not ok:
         raise HTTPException(status_code=404, detail=f"session not found: {session_id}")
     return {"deleted": session_id}

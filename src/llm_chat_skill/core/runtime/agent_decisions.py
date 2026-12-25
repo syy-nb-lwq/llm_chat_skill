@@ -10,9 +10,11 @@
 """
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Dict, Optional
 
-from llm_chat_skill.core.intents.decision import DecisionRequest, DecisionResolution
+from llm_chat_skill.core.intents.decision import DecisionRequest, DecisionResolution, new_decision_id
 from llm_chat_skill.core.policy.decision_policy import (
     DecisionRisk,
     classify_decision_risk,
@@ -57,85 +59,54 @@ class DecisionMixin:
         """在一轮开头匹配用户对决策卡的回答；结果写进 `tc.decision_resolution`。"""
         tc.decision_resolution = None
         tc.decision_stale = False
+        tc.decision_reply = ""
+        self._meta().pop("decision_resolution", None)
         req = self._pending_decision()
-        if req is None:
-            return
-
         text = str(tc.user_input or "").strip()
         meta = getattr(tc, "client_meta", None) or {}
         client_did = str(meta.get("decision_id") or "").strip()
         option_id = str(meta.get("option_id") or "").strip()
-
-        # 点击了过期卡片（decision_id 与当前 pending 不一致）→ 不误应用旧决策
-        if client_did and client_did != req.decision_id:
-            self._clear_pending_decision()
+        if (client_did or option_id) and (not req or client_did != req.decision_id):
             tc.decision_stale = True
-            self.logger.info("Agent", f"决策卡已过期: {client_did} != {req.decision_id}")
+            tc.decision_reply = "这个选择已过期，未执行操作。请使用最新的决策卡。"
+            return
+        if not req:
             return
 
-        resolution: Optional[DecisionResolution] = None
+        cleaned = text.strip("。.!！?？~～、 ")
         if option_id:
             opt = next((o for o in req.options if o.id == option_id), None)
-            if opt is not None:
-                resolution = DecisionResolution(
-                    decision_id=req.decision_id,
-                    choice_id=opt.id,
-                    choice_label=opt.label,
-                    is_custom=False,
-                    raw_input=text,
-                )
+            if opt is None or (cleaned and cleaned != opt.label.strip("。.!！?？~～、 ")):
+                tc.decision_reply = "选项与当前决策不一致，请重新选择。"
+                return
+        else:
+            # 只接受完整匹配，严禁用「覆盖」匹配「不要覆盖」。
+            opt = next((o for i, o in enumerate(req.options, 1)
+                        if cleaned == o.label or cleaned.casefold() == o.id.casefold()
+                        or (client_did and cleaned == str(i))), None)
 
-        if resolution is None:
-            # 文本匹配：选项 label / 序号 / 字母（仅在用户点击或明确指向决策卡时）
-            cleaned = text.strip("。.!！?？~～、 \t\r\n")
-            for opt in req.options:
-                if cleaned == opt.label or cleaned == opt.id or cleaned.upper() == opt.id.upper():
-                    resolution = DecisionResolution(
-                        decision_id=req.decision_id,
-                        choice_id=opt.id,
-                        choice_label=opt.label,
-                        is_custom=False,
-                        raw_input=text,
-                    )
-                    break
-            if resolution is None and client_did:
-                for idx, opt in enumerate(req.options, 1):
-                    if cleaned in (str(idx), f"{idx}.", opt.id.upper(), f"{opt.id}."):
-                        resolution = DecisionResolution(
-                            decision_id=req.decision_id,
-                            choice_id=opt.id,
-                            choice_label=opt.label,
-                            is_custom=False,
-                            raw_input=text,
-                        )
-                        break
-            # 近似文本匹配（如「另存为新文件」↔「另存为工作区新文件」）仍算点选；
-            # 限制长度避免把一整段新任务误绑到某个短选项上。
-            if resolution is None and 2 <= len(cleaned) <= 40:
-                for opt in req.options:
-                    if cleaned in opt.label or (opt.label in cleaned and len(cleaned) <= len(opt.label) + 6):
-                        resolution = DecisionResolution(
-                            decision_id=req.decision_id,
-                            choice_id=opt.id,
-                            choice_label=opt.label,
-                            is_custom=False,
-                            raw_input=text,
-                        )
-                        break
+        choice = opt.label if opt else cleaned
+        if re.fullmatch(r"(?:先)?(?:取消(?:这次操作|操作|任务)?|算了|停止(?:执行)?|不用了|换个话题|不做了)", choice):
+            tc.decision_reply = "已取消这次操作。"
+        elif not opt and re.search(r"^(?:请|麻烦|还是|我)?(?:不[要用行是]|别|拒绝|不同意|暂不|先不|取消|停止|换个话题)", cleaned):
+            tc.decision_reply = "已停止原操作，未采用先前的选项。"
 
-        if resolution is None:
-            # 自由输入永不非法：用户自己的意见同样是有效决策
-            resolution = DecisionResolution(
-                decision_id=req.decision_id,
-                choice_id="",
-                choice_label=text,
-                is_custom=True,
-                raw_input=text,
-            )
-
+        resolution = DecisionResolution(
+            decision_id=req.decision_id,
+            choice_id=opt.id if opt else "",
+            choice_label=choice,
+            is_custom=opt is None,
+            raw_input=text,
+        )
         self._clear_pending_decision()
         tc.decision_resolution = resolution
         tc.decision_request = req
+        scope = self._meta().pop("pending_policy_scope", None)
+        tc.policy_scope = scope
+        if tc.decision_reply:
+            return
+        if scope is not None and resolution.choice_id == "b":
+            tc.approved_scope = scope
         context_meta = self._meta()
         context_meta["decision_resolution"] = {
             "request": req.to_dict(),
@@ -155,6 +126,14 @@ class DecisionMixin:
             return
         tc.emit(EV_DECISION_RESOLVED, resolution.to_dict())
 
+    def _finish_decision_reply(self, tc: Any) -> str:
+        """否定、过期或无效的选择在规划前结束，不执行原任务。"""
+        self._emit_decision_resolution(tc)
+        tc.answer = tc.decision_reply
+        self.context.add_assistant_message(tc.answer)
+        tc.emit(EV_MESSAGE_FINAL, {"content": tc.answer})
+        return tc.answer
+
     async def _handle_early_exits(self, tc: Any) -> bool:
         """分流：意图不明 → L3 澄清；需要用户拍板 → 发决策卡。
 
@@ -171,11 +150,17 @@ class DecisionMixin:
             return True
         return False
 
+    @staticmethod
+    def _decision_scope(plan):
+        # 只在会话内保存原始任务签名，绝不将参数回传至卡片。
+        tasks = [(t.get("type") or t.get("name") or t.get("tool"),
+                  t.get("params") or t.get("args") or {})
+                 for t in (getattr(plan, "tool_tasks", None) or ()) if isinstance(t, dict)]
+        return json.dumps(tasks, sort_keys=True, default=str) if tasks else None
+
     def _maybe_request_decision(self, tc: Any) -> Optional[DecisionRequest]:
         """规划后判断本轮是否必须发决策卡。"""
-        # 已消费的决策/过期卡片：本轮按用户新输入走，不再发卡
-        if getattr(tc, "decision_resolution", None) is not None:
-            return None
+        resolution = getattr(tc, "decision_resolution", None)
         if getattr(tc, "decision_stale", False):
             return None
 
@@ -183,11 +168,25 @@ class DecisionMixin:
         raw = getattr(plan, "decision_request", None)
         if raw:
             req = DecisionRequest.from_dict(raw)
-            if req is not None:
+            if req is not None and not (resolution and resolution.decision_id == req.decision_id):
+                req.source = "llm"
                 return req
+            plan.decision_request = None  # 已消费或无效的卡片不再阻塞目标循环
 
         # 确定性硬阻断：哪怕模型没声明 decision，也绝不替用户拍板
         risk = classify_decision_risk(tc.user_input, plan, self.context)
+        scope = self._decision_scope(plan)
+        approved = getattr(tc, "approved_scope", None)
+        if scope and scope == approved:
+            return None
+        # 点击“立即执行”后，输入文本里可能已没有外发/覆盖等关键词。
+        # 目标改变或原动作再次出现时不能沿用已消费的授权。
+        if scope and (approved or scope == getattr(tc, "policy_scope", None)):
+            previous = DecisionRequest.from_dict(tc.decision_request.to_dict())
+            previous.decision_id = new_decision_id()
+            previous.reason = "待执行的操作已变化或需要再次执行，请重新确认。"
+            previous.pending_action = {}
+            return previous
         if risk is DecisionRisk.MAJOR:
             req = template_decision(risk, tc.user_input, plan, reason="命中重大决策硬阻断判据")
             if req is not None:
@@ -202,6 +201,9 @@ class DecisionMixin:
             detail = str(getattr(plan, "intent_detail", "") or tc.user_input)[:300]
             request.pending_action = {"summary": detail}
         meta = self._meta()
+        meta.pop("pending_policy_scope", None)
+        if request.source == "policy":
+            meta["pending_policy_scope"] = self._decision_scope(tc.plan)
         meta["pending_decision"] = request.to_dict()
 
         text = request.to_text()

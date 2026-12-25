@@ -34,6 +34,8 @@ from typing import Dict, FrozenSet
 EV_CONNECTED = "connected"
 EV_DISCONNECTED = "disconnected"      # 前端本地合成（ws 关闭时），服务端不发
 EV_PONG = "pong"
+EV_TURN_CANCELLED = "turn_cancelled"
+EV_TURN_QUEUED = "turn_queued"
 EV_RESET_ACK = "reset_ack"
 EV_FEEDBACK_ACK = "feedback_ack"
 EV_LOG = "log"
@@ -89,6 +91,8 @@ STREAM_EVENTS: FrozenSet[str] = frozenset({
     EV_CONNECTED,
     EV_DISCONNECTED,
     EV_PONG,
+    EV_TURN_CANCELLED,
+    EV_TURN_QUEUED,
     EV_RESET_ACK,
     EV_FEEDBACK_ACK,
     EV_LOG,

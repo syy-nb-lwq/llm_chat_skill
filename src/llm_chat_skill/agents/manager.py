@@ -25,10 +25,12 @@ from llm_chat_skill.agents.confirm import (
 )
 from llm_chat_skill.agents.intents import (
     classify_l1,
+    is_history_question,
     needs_referent_clarification,
     needs_task_plan,
     plan_from_label,
     recent_turns,
+    requires_planning,
 )
 from llm_chat_skill.agents.manager_types import IntentType, PlanResult
 from llm_chat_skill.agents.manager_shared import (
@@ -123,15 +125,9 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
 
         `prior_findings` 是**目标循环**里前几轮已经拿到的结果（空 = 第一轮）。
 
-        - **结构守卫**:只判断"不需理解语义就能确定"的事(空输入 → 澄清)。
-          **没有任何"猜用户怎么说"的规则** —— 那种规则会静默地判错,
-          而且会抢在 L1 前面把话拿走(真机基线:94.7% vs 97.7%)。
-        - **L1 判别层**:**意图的唯一裁决者**。一次 LLM 调用做闭集分类
-          (6 标签),带置信度。置信度 ≥ 阈值(默认 0.75)才可定案。
-        - **L2 规划层**:规划工具/技能。**不再输出意图** —— 意图由 L1 给。
-
-        低置信时**不放弃**,而是带着 L1 的判断升级到 L2 兜底
-        (宁可多调一次工具,也不要漏答)。
+        L0 负责结构守卫，L1 判别意图与是否需要工具。
+        高置信纯文本任务可直接进入回答，其余任务交给 L2 规划。
+        确认、核实与决策检查在两条路径上都生效。
         """
         self.logger.info("Manager", "开始意图识别和任务规划")
 
@@ -158,6 +154,8 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
 
         # ===== L1 判别层(一次 LLM 调用,闭集分类) =====
         decision, decided = await self._l1_plan(user_input, context)
+        if decided is None and not images and not prior_findings:
+            decided = self._direct_text_plan(user_input, decision)
         if decided is not None:
             # 即便 L1 高置信地判成 chitchat/qa，只要这句话是在**断言**某项工作的
             # 状态，也要去核实一次 —— 否则一句"都做完了"就能让 agent 零证据附和。
@@ -168,6 +166,8 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         # ===== L2 规划层 =====
         plan = await self._llm_plan(user_input, context, intent_hint=decision, **shared)
         if plan is not None:
+            if (plan.is_retry or plan.intent == IntentType.RETRY) and is_history_question(user_input):
+                return PlanResult(intent=IntentType.TASK, need_llm=True, intent_layer="L2")
             return self._guard_ambiguous_writes(
                 await self._ensure_verified(
                     plan, user_input, context, intent_hint=decision, **shared
@@ -177,6 +177,22 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
 
         # 规划也没产出 → 兜底
         return self._fallback_plan(decision)
+
+    def _direct_text_plan(self, user_input: str, decision: Optional[IntentDecision]) -> Optional[PlanResult]:
+        """只有分类器明确指定且高置信的自包含文字任务可跳过工具规划。"""
+        if (
+            not decision or decision.label is not IntentLabel.TASK or decision.needs_clarify
+            or decision.confidence < max(0.85, self._l1_threshold)
+            or decision.slots.get("mode") != "text"
+        ):
+            return None
+        if requires_planning(user_input, decision.slots.get("operation")):
+            return None
+        return PlanResult(
+            intent=IntentType.TASK, intent_detail=decision.reason, need_llm=True,
+            intent_layer="L1", intent_confidence=decision.confidence,
+            intent_slots=dict(decision.slots),
+        )
 
     async def _plan_decision_resume(
         self,
@@ -502,6 +518,10 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         if decision is None:
             return None, None
 
+        if decision.label is IntentLabel.RETRY and is_history_question(user_input):
+            # 回忆对话不授权重放工具，低置信误判也不能进入重试。
+            return decision, PlanResult(intent=IntentType.TASK, need_llm=True, intent_layer="L1")
+
         if decision.confidence < self._l1_threshold:
             # 低置信:不放弃,带 L1 结果升级 L2 兜底(D4)
             self.logger.info(
@@ -514,7 +534,7 @@ class ManagerAgent(ManagerPlanningMixin, ManagerMemoryMixin, BaseAgent):
         if decision.label is IntentLabel.TASK:
             self.logger.info(
                 "Manager",
-                f"L1 判为 task (置信度 {decision.confidence}),进入 L2 规划",
+                f"L1 判为 task (置信度 {decision.confidence})",
             )
             return decision, None
 

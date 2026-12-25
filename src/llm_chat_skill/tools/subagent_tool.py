@@ -76,7 +76,7 @@ class RunSubAgentsTool(Tool):
 
     name = "run_subagents"
     description = (
-        "把**互不依赖**的子任务派给子智能体并行执行，然后收回它们的结论。\n"
+        "并行委派并直接返回各子任务回执。tasks 每项必填独立 goal，可选 name、role。只需汇总回执时 goal_done=true，无需再查状态。\n"
         "适合：一个任务能拆成几件可以同时做的事（查多个来源、分别造几个工具、"
         "各自处理一批数据）。\n"
         "不适合：有先后依赖的步骤（那种按顺序拆成多个 tool_task 更合适）。\n"

@@ -1,6 +1,7 @@
 """路径锚点契约：数据目录必须来自 infra.paths，不再依赖 __file__ 的层数。"""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -14,10 +15,11 @@ def test_repo_root_has_markers():
     assert REPO_ROOT == ROOT
 
 
-def test_memory_dir_points_at_repo_memory():
+def test_memory_dir_uses_configured_data_root_or_repo_default():
     from llm_chat_skill.infra.paths import MEMORY_DIR, REPO_ROOT
 
-    assert MEMORY_DIR == REPO_ROOT / "memory"
+    configured = os.environ.get("LLM_CHAT_SKILL_DATA_DIR")
+    assert MEMORY_DIR == (Path(configured).resolve() if configured else REPO_ROOT) / "memory"
 
 
 def test_no_raw_data_path_anchors():

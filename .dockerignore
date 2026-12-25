@@ -32,3 +32,13 @@ frontend/
 # 系统
 .DS_Store
 Thumbs.db
+
+# 运行时数据与本地备份
+memory/
+memory.bak-*/
+.pytest_cache/
+.pytest_tmp/
+.tmp_pytest/
+.pytest*.txt
+.workbuddy/
+.acl_report/

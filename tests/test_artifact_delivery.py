@@ -338,3 +338,15 @@ def test_list_artifacts_survives_stat_failure(artifact_client, monkeypatch):
     names = [item["name"] for item in resp.json()["artifacts"]]
     assert "good.txt" in names
     assert "flaky.txt" not in names
+
+
+def test_chinese_download_name(artifact_client):
+    from urllib.parse import unquote
+
+    client, ws = artifact_client
+    (ws / "各部门销售额.csv").write_text("合计,110", encoding="utf-8")
+    response = client.get("/api/artifacts/各部门销售额.csv?download=true")
+    assert response.status_code == 200
+    assert response.content.decode("utf-8") == "合计,110"
+    header = response.headers["content-disposition"]
+    assert header.startswith("attachment") and "各部门销售额.csv" in unquote(header)

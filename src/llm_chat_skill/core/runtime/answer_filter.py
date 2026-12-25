@@ -33,7 +33,28 @@ prompt 里已明确禁止（见 OrchestratorAgent._BASE_PROMPT），这里是第
 """
 from __future__ import annotations
 
+import re
 from typing import Iterator, List
+
+
+def wants_single_total(user_input: str) -> bool:
+    return bool(re.search(
+        r"只(?:告诉我|输出|给出|给我|返回|写|说|要)(?:新(?:的)?|最终的?)?(?:合计|总额|总数|总金额|总计)(?:是多少|多少)?[。！!？?\s]*$",
+        user_input or "",
+    ))
+
+
+def single_total_reply(answer: str) -> str:
+    """仅裁掉明确单值后的解释，不丢弃失败、冲突或条件说明。"""
+    if re.search(r"错误|失败|无法|不确定|冲突|矛盾|缺少|未能|未完成|估算|假设|如果|仅供", answer):
+        return answer
+    first = answer.strip().split("\n", 1)[0].strip().replace("**", "").lstrip("# ")
+    match = re.fullmatch(
+        r"(?:(?:新(?:的)?|最终的?)?(?:合计|总额|总数|总金额|总计)(?:为|是)?[：: ]*)?"
+        r"([¥￥$]?[-+]?\d[\d,]*(?:\.\d+)?(?:\s*元)?)[。]?", first,
+    )
+    return match.group(1) if match else answer
+
 
 #: 要过滤的成对标记（开标签, 闭标签）。大小写敏感 —— 模型一般照抄小写。
 _PAIRED_TAGS = (

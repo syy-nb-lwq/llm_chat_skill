@@ -166,6 +166,11 @@ def window_for(
     return win
 
 
+def discard_window(session_id: str) -> None:
+    """主动删除会话时丢弃尚未归纳的对话，普通 TTL 回收仍保留。"""
+    _WINDOWS.pop(session_id, None)
+
+
 def reset_windows() -> None:
     """清空窗口表（测试用）。"""
     _WINDOWS.clear()

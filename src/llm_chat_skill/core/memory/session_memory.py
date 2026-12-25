@@ -21,6 +21,7 @@ import json
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -59,6 +60,8 @@ class SessionMessage:
     tool_tasks: Optional[List[Dict]] = None
     #: 用户这一轮附带的图片（name/path/mime/url）。恢复对话时要还原缩略图。
     images: List[Dict] = field(default_factory=list)
+    usage: Optional[Dict] = None
+    artifacts: List[Dict] = field(default_factory=list)
 
     def to_dict(self) -> Dict:
         return {
@@ -71,6 +74,8 @@ class SessionMessage:
             "created_at": self.created_at,
             "tool_tasks": self.tool_tasks,
             "images": list(self.images or []),
+            **({"usage": self.usage} if self.usage else {}),
+            **({"artifacts": self.artifacts} if self.artifacts else {}),
         }
 
 
@@ -190,6 +195,16 @@ def _dump_images(images: Any) -> str:
         return json.dumps(clean, ensure_ascii=False)
     except (TypeError, ValueError):
         return ""
+
+
+def _load_usage(raw):
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _load_images(raw: Any) -> List[Dict]:
@@ -331,8 +346,25 @@ class SessionMemoryStore:
             return
         # 三张表 + 两个索引（DDL 见 infra/db/repos/sessions.py）
         sess_repo.ensure_schema(conn)
+        try:
+            sess_repo.ensure_unique_seq(conn)
+        except sqlite3.IntegrityError:
+            self.logger.warning("SessionMemory", "历史消息存在重复序号，请备份并检查；已保留原始记录")
         # 迁移:老库没有 tool_tasks 列 → 补上(老数据留空)
         cols = sess_repo.table_columns(conn, "session_messages")
+        if "artifacts_json" not in cols:
+            try:
+                sess_repo.add_artifacts_column(conn)
+            except sqlite3.OperationalError:
+                if "artifacts_json" not in sess_repo.table_columns(conn, "session_messages"):
+                    raise
+        if "usage_json" not in cols:
+            try:
+                sess_repo.add_usage_column(conn)
+            except sqlite3.OperationalError:
+                # 另一连接可能已抢先完成迁移。
+                if "usage_json" not in sess_repo.table_columns(conn, "session_messages"):
+                    raise
         if "tool_tasks" not in cols:
             try:
                 sess_repo.add_tool_tasks_column(conn)
@@ -376,14 +408,18 @@ class SessionMemoryStore:
 
     # ===== 会话 =====
 
+    @contextmanager
+    def _write(self):
+        """读计数前取得写锁，异常和提交失败都由 SQLite 上下文回滚。"""
+        conn = self._connect()
+        with conn._conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+
     def ensure_session(self, session_id: str) -> None:
         """登记会话(幂等)。"""
-        conn = self._connect()
-        try:
+        with self._write() as conn:
             sess_repo.upsert_session(conn, session_id, _now(), _now())
-            conn.commit()
-        finally:
-            conn.close()
 
     def session_exists(self, session_id: str) -> bool:
         """会话是否存在（本地单用户，无归属校验）。"""
@@ -426,17 +462,13 @@ class SessionMemoryStore:
         **不删除任何消息** —— 会话内容始终保留、可检索。
         只是让恢复会话时不把 reset 之前的内容重新装回工作上下文。
         """
-        conn = self._connect()
-        try:
+        with self._write() as conn:
             row = sess_repo.select_message_count(conn, session_id)
             if row is None:
                 return 0
-            seq = int(row["message_count"])
+            seq = sess_repo.last_sequence(conn, session_id)
             sess_repo.update_reset_at_seq(conn, session_id, seq, _now())
-            conn.commit()
             return seq
-        finally:
-            conn.close()
 
     def get_reset_at_seq(self, session_id: str) -> int:
         conn = self._connect()
@@ -447,15 +479,11 @@ class SessionMemoryStore:
             conn.close()
 
     def delete_session(self, session_id: str) -> bool:
-        conn = self._connect()
-        try:
+        with self._write() as conn:
             removed = sess_repo.delete_messages_by_session(conn, session_id)
             sess_repo.delete_summaries_by_session(conn, session_id)
             sess_repo.delete_session_row(conn, session_id)
-            conn.commit()
             return removed > 0
-        finally:
-            conn.close()
 
     # ===== 消息 =====
 
@@ -467,6 +495,8 @@ class SessionMemoryStore:
         turn_id: str = "",
         tool_tasks: Optional[List[Dict]] = None,
         images: Optional[List[Dict]] = None,
+        usage: Optional[Dict] = None,
+        artifacts: Optional[List[Dict]] = None,
     ) -> int:
         """追加一条消息,返回分配的 ``seq``(会话内绝对序号)。
 
@@ -476,26 +506,18 @@ class SessionMemoryStore:
         才能知道"上一轮调了哪些工具"(重试要用)。
         ``images`` 是用户这一轮附带的图片元数据 —— 恢复历史对话时要还原缩略图。
         """
-        conn = self._connect()
-        try:
-            row = sess_repo.select_message_count(conn, session_id)
-            if row is None:
-                sess_repo.insert_session(conn, session_id, _now(), _now())
-                seq = 0
-            else:
-                seq = int(row["message_count"])
-            seq += 1
+        with self._write() as conn:
+            sess_repo.upsert_session(conn, session_id, _now(), _now())
+            seq = sess_repo.last_sequence(conn, session_id) + 1
             msg_id = _new_id()
             sess_repo.insert_message(conn, (
                 msg_id, session_id, seq, turn_id,
                 role, content or "", _dump_tool_tasks(tool_tasks),
-                _dump_images(images), _now(),
+                _dump_images(images), _now(), json.dumps(usage) if usage else "",
+                json.dumps(artifacts) if artifacts else "",
             ))
             sess_repo.update_message_count(conn, session_id, seq, _now())
-            conn.commit()
             return seq
-        finally:
-            conn.close()
 
     def get_messages(
         self,
@@ -522,6 +544,8 @@ class SessionMemoryStore:
                     created_at=r["created_at"],
                     tool_tasks=_load_tool_tasks(_col(r, "tool_tasks")),
                     images=_load_images(_col(r, "images")),
+                    usage=_load_usage(_col(r, "usage_json")),
+                    artifacts=_load_tool_tasks(_col(r, "artifacts_json")) or [],
                 )
                 for r in rows
             ]
@@ -532,11 +556,13 @@ class SessionMemoryStore:
         self,
         session_id: str,
         limit: int = 50,
+        from_seq: int = 0,
+        before_seq: int = 0,
     ) -> List[SessionMessage]:
         """取最近 N 条(按 seq 升序返回)。"""
         conn = self._connect()
         try:
-            rows = sess_repo.select_recent_messages(conn, session_id, limit)
+            rows = sess_repo.select_recent_messages(conn, session_id, limit, from_seq, before_seq)
             out = [
                 SessionMessage(
                     id=r["id"],
@@ -548,6 +574,8 @@ class SessionMemoryStore:
                     created_at=r["created_at"],
                     tool_tasks=_load_tool_tasks(_col(r, "tool_tasks")),
                     images=_load_images(_col(r, "images")),
+                    usage=_load_usage(_col(r, "usage_json")),
+                    artifacts=_load_tool_tasks(_col(r, "artifacts_json")) or [],
                 )
                 for r in reversed(rows)
             ]
@@ -572,15 +600,11 @@ class SessionMemoryStore:
     ) -> str:
         """保存一条滚动摘要(覆盖前 cover_until_seq 条消息)。"""
         sid = _new_id()
-        conn = self._connect()
-        try:
+        with self._write() as conn:
             sess_repo.insert_summary(
                 conn, (sid, session_id, cover_until_seq, summary or "", _now())
             )
-            conn.commit()
             return sid
-        finally:
-            conn.close()
 
     def get_latest_summary(self, session_id: str) -> Optional[SessionSummary]:
         conn = self._connect()
@@ -640,14 +664,10 @@ class SessionMemoryStore:
 
     def clear_all(self) -> None:
         """清空所有会话数据(测试隔离用)。"""
-        conn = self._connect()
-        try:
+        with self._write() as conn:
             sess_repo.delete_all_messages(conn)
             sess_repo.delete_all_summaries(conn)
             sess_repo.delete_all_sessions(conn)
-            conn.commit()
-        finally:
-            conn.close()
 
 
 # ===== 单例 =====

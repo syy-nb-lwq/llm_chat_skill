@@ -199,6 +199,10 @@ class QuickIntentMixin:
             if last_tasks:
                 self.logger.info("Agent", f"重试执行上次的 {len(last_tasks)} 个工具")
                 plan.tool_tasks = last_tasks
+                # 重试填入计划后，按真实任务重新判断是否需要用户确认。
+                request = self._maybe_request_decision(tc)
+                if request:
+                    return await self._handle_decision(tc, request)
             else:
                 emit(EV_THINKING, {"stage": "no_retry_history"})
                 ans = (
@@ -238,15 +242,24 @@ class QuickIntentMixin:
         if not skills:
             ans = "当前技能库里还没有可用的技能。你可以用「教我……」的方式新增技能。"
         else:
-            lines = [f"当前共有 {len(skills)} 个可用技能："]
-            for s in skills[:20]:
+            requested = re.search(
+                r"(?:挑选?|选出?|列出?|推荐|展示|只要|给我|前|举例?)\s*([0-9]{1,2}|[一二两三四五六七八九十])\s*(?:个|项|种|条)",
+                user_input or "",
+            )
+            limit = 20
+            if requested:
+                number = requested.group(1).replace("两", "二")
+                limit = int(number) if number.isdigit() else "零一二三四五六七八九十".index(number)
+                skills = [s for s in skills if s.name not in demoted]
+            lines = [] if requested else [f"当前共有 {len(skills)} 个可用技能："]
+            for s in skills[:limit]:
                 cap = (s.capability or "").strip()
                 mark = "（已被降级）" if s.name in demoted else ""
                 suffix = f"：{cap}" if cap else ""
                 lines.append(f"- {s.name} v{s.version}{mark}{suffix}")
-            if len(skills) > 20:
+            if not requested and len(skills) > 20:
                 lines.append(f"…… 还有 {len(skills) - 20} 个未列出。")
-            ans = "\n".join(lines)
+            ans = "\n".join(lines) or "没有符合条件的可用技能。"
 
         if wants_change:
             ans += "\n\n技能的版本切换 / 删除目前只在技能面板操作，对话里暂不直接改动技能库。"

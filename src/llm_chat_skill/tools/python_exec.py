@@ -56,7 +56,7 @@ from llm_chat_skill.infra.logger import get_logger
 from llm_chat_skill.tools.base import Tool, ToolParam, ToolResult, ToolSchema
 from llm_chat_skill.core.policy.exception_policy import downgrade
 from llm_chat_skill.core.policy.workspace_paths import WorkspacePathError, guard_write, real, within
-from llm_chat_skill.infra.paths import REPO_ROOT
+from llm_chat_skill.infra.paths import MEMORY_DIR, REPO_ROOT
 
 
 # ===== 默认限制 =====
@@ -122,13 +122,9 @@ def format_findings(findings: List[Finding]) -> str:
     return "\n".join(f.message for f in findings)
 
 
-def _module_root() -> Path:
-    return REPO_ROOT
-
-
 def _workspace_dir() -> Path:
     """agent 的可写工作区(产物落这里)。"""
-    root = _module_root() / "memory" / "workspace"
+    root = MEMORY_DIR / "workspace"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -800,9 +796,16 @@ class PythonExecTool(Tool):
                     proc.communicate(), timeout=timeout_s
                 )
                 timed_out = False
+            except asyncio.CancelledError:
+                await asyncio.to_thread(_kill_process_group, proc)
+                try:
+                    await asyncio.wait_for(proc.communicate(), timeout=5)
+                except (asyncio.TimeoutError, OSError) as exc:
+                    downgrade(exc, where="python_exec.cancel")
+                raise
             except asyncio.TimeoutError:
                 timed_out = True
-                _kill_process_group(proc)
+                await asyncio.to_thread(_kill_process_group, proc)
                 try:
                     stdout_b, stderr_b = await asyncio.wait_for(
                         proc.communicate(), timeout=5

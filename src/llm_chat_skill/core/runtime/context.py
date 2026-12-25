@@ -52,6 +52,7 @@ class Message:
     images: Optional[List[Dict]] = None
     timestamp: str = field(default_factory=_now_iso)
     seq: int = 0  # 会话内绝对序号(落库后由 sink 回填);0 = 未落库
+    artifacts: Optional[List[Dict]] = None
 
 
 @dataclass
@@ -95,6 +96,7 @@ class Context:
         content: str,
         tool_tasks: Optional[List[Dict]] = None,
         images: Optional[List[Dict]] = None,
+        artifacts: Optional[List[Dict]] = None,
     ) -> Message:
         """追加一条消息,并交给 sink 落库。
 
@@ -109,6 +111,7 @@ class Context:
             content=content,
             tool_tasks=tool_tasks,
             images=list(images) if images else None,
+            artifacts=artifacts,
         )
         self.messages.append(msg)
         self._persist(msg)
@@ -135,13 +138,14 @@ class Context:
         self,
         content: str,
         tool_tasks: Optional[List[Dict]] = None,
+        artifacts: Optional[List[Dict]] = None,
     ) -> Message:
         """追加一条助手消息。
 
         ``tool_tasks`` 显式传入 —— 不能隐式继承 ``last_tool_tasks``,
         否则闲聊轮会把上一轮的工具计划当成自己的。
         """
-        return self.add_message("assistant", content, tool_tasks=tool_tasks)
+        return self.add_message("assistant", content, tool_tasks=tool_tasks, artifacts=artifacts)
 
     def add_system_message(self, content: str) -> None:
         """追加一条常驻 system 指令。

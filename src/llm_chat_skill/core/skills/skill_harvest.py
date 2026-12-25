@@ -558,17 +558,20 @@ def _approve_revision(
     return True, f"技能 {target.name} 已升级到 {shown}"
 
 
+def _executed_spec(tid, result, specs):
+    spec = specs.get(tid) or specs.get(str(tid).split("#")[0]) or {}
+    actual = (getattr(result, "meta", None) or {}).get("tool")
+    if not isinstance(spec, dict) or (actual and actual != spec.get("type")):
+        spec = {}
+    return str(actual or spec.get("type") or tid), spec
+
+
 def _tool_sequence(tool_results: Dict[str, Any], task_specs: Optional[Dict[str, Any]] = None) -> List[str]:
     """本次用到的工具名（按出现顺序，去重）。"""
     seq: List[str] = []
     specs = task_specs or {}
-    for tid in (tool_results or {}):
-        ttype = ""
-        spec = specs.get(tid) or specs.get(str(tid).split("#")[0])
-        if isinstance(spec, dict):
-            ttype = str(spec.get("type") or "")
-        if not ttype:
-            ttype = str(tid)
+    for tid, result in (tool_results or {}).items():
+        ttype, _ = _executed_spec(tid, result, specs)
         if ttype and ttype not in seq:
             seq.append(ttype)
     return seq
@@ -619,9 +622,8 @@ def _build_trajectory(tool_results: Dict[str, Any], task_specs: Optional[Dict[st
     lines = []
     specs = task_specs or {}
     for i, (tid, res) in enumerate((tool_results or {}).items(), 1):
-        spec = specs.get(tid) or specs.get(str(tid).split("#")[0]) or {}
-        ttype = str((spec or {}).get("type") or tid)
-        keys = ", ".join(sorted((spec or {}).get("params", {}) or {})) if isinstance(spec, dict) else ""
+        ttype, spec = _executed_spec(tid, res, specs)
+        keys = ", ".join(sorted(spec.get("params") or {}))
         params = f"参数键: {keys}" if keys else "无参数"
         if getattr(res, "success", False):
             lines.append(f"{i}. {ttype}({params}) -> 成功")

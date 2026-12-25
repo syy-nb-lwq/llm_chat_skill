@@ -175,7 +175,7 @@ def classify_decision_risk(
     for task in tasks:
         if not isinstance(task, dict):
             continue
-        tname = str(task.get("name") or task.get("tool") or "")
+        tname = str(task.get("type") or task.get("name") or task.get("tool") or "")
         if tname in _DELETE_TOOLS:
             destructive = True
         if tname in _WRITE_TOOLS:

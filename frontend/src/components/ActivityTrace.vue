@@ -1,271 +1,97 @@
 <template>
-  <!--
-    本轮进度卡片：把后端推过来的流转事件（thinking / plan / tool_* / goal_* …）
-    翻成一句人话，贴在对话里。
-
-    以前这些信息只进「流转」标签，用户发完一句就盯着空白聊天区——
-    不知道 agent 是在想、在调工具，还是已经挂了。
-  -->
-  <div class="activity" :class="{ 'is-done': !busy }">
-    <div v-if="!visibleRows.length" class="activity-row is-active">
-      <span class="activity-dot"></span>
-      <span class="activity-text">已发出，正在理解你的问题…</span>
+  <section class="activity" :class="{ live: busy, attention: !busy && view.outcome }">
+    <button type="button" class="summary" :aria-expanded="expanded" :disabled="!view.rows.length"
+            @click="expanded = !expanded">
+      <span class="mark" aria-hidden="true">
+        <span v-if="busy" class="spinner"></span>
+        <svg v-else viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="10" cy="10" r="8" />
+          <path :d="view.outcome ? 'M10 6v4m0 3v.1' : 'M6 10l3 3 5-6'" />
+        </svg>
+      </span>
+      <span class="headline" role="status" aria-live="polite">{{ view.title }}</span>
+      <span v-if="view.round > 1" class="metric">第 {{ view.round }} 轮</span>
+      <span class="metric elapsed">{{ seconds ? seconds + ' 秒' : '不足 1 秒' }}</span>
+      <svg v-if="view.rows.length" class="chevron" viewBox="0 0 16 16" width="15" height="15"
+           :class="{ open: expanded }" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <path d="M3 6l5 5 5-5" />
+      </svg>
+    </button>
+    <div v-if="busy && view.planned && !view.replying" class="progress">
+      <progress :max="view.planned" :value="Math.min(view.finished, view.planned)" aria-label="当前轮次已返回的工具任务"></progress>
+      <span>{{ view.finished }} / {{ view.planned }} 项已返回</span>
     </div>
-    <div v-if="hiddenCount" class="activity-more">
-      前面还有 {{ hiddenCount }} 步（完整记录看左侧「流转」）
+    <div v-if="busy && seconds >= 10 && !view.replying" class="hint">
+      {{ view.finished ? '已经收到部分结果，我会继续汇总。' : '这一步需要一点时间，有新进展会显示在这里。' }}
     </div>
-    <div
-      v-for="(row, i) in visibleRows"
-      :key="i"
-      class="activity-row"
-      :class="[row.event, { 'is-active': isCurrentRow(i), 'is-error': isError(row) }]"
-    >
-      <span class="activity-dot"></span>
-      <span class="activity-text">{{ row.text }}</span>
-    </div>
-  </div>
+    <ol v-if="expanded || (busy && !view.replying && view.rows.length > 1)" class="timeline">
+      <li v-for="(row, i) in (expanded ? view.rows : view.rows.slice(-3))" :key="i" :class="row.kind">
+        <span class="dot" aria-hidden="true"></span>{{ row.text }}
+      </li>
+    </ol>
+  </section>
 </template>
 
 <script>
-//: 最多显示多少行，再长的就折叠掉前面的（完整记录在「流转」标签里）
-const MAX_ROWS = 10
-
-const INTENT_LABELS = {
-  chitchat: '闲聊',
-  task: '任务',
-  teach: '教学',
-  retry: '重试',
-  manager: '技能管理',
-  clarify: '需要澄清',
-}
-
-//: 目标循环的停止原因（goal_runner.STOP_* 的封闭枚举）
-const STOP_LABELS = {
-  accepted: '目标已达成',
-  partial: '部分达成',
-  no_progress: '没进展，停止重试',
-  stuck: '卡住了，停止重试',
-  cannot: '做不到',
-  budget_exhausted: '步数/时间预算用尽',
-  budget: '步数/时间预算用尽',
-  fuse_tripped: '触发熔断',
-  cancelled: '已取消',
-  blocked: '上游失败导致阻塞',
-}
+import { turnProgress } from '../turnProgress.js'
 
 export default {
   name: 'ActivityTrace',
   props: {
-    /** App.vue 收集的步骤流：[{ event, payload }] */
     steps: { type: Array, default: () => [] },
-    /** 这一轮是否还在进行（进行中最后一行会闪动） */
+    summary: Object,
     busy: Boolean,
+    startedAt: Number,
+    duration: Number,
   },
+  data() { return { expanded: false, now: Date.now(), timer: null } },
   computed: {
-    /** 翻译成 [{ event, text }]，翻不出人话的（空文本）直接丢掉，不占一行 */
-    rows() {
-      return (this.steps || [])
-        .map((step) => ({ event: step.event, text: this.describeStep(step) }))
-        .filter((row) => row.text)
-    },
-    visibleRows() {
-      const list = this.rows
-      return list.length > MAX_ROWS ? list.slice(-MAX_ROWS) : list
-    },
-    hiddenCount() {
-      return Math.max(0, this.rows.length - MAX_ROWS)
+    view() { return this.summary || turnProgress(this.steps, this.busy) },
+    seconds() {
+      const ms = this.busy ? this.now - (this.startedAt || this.now) : this.duration
+      return Math.max(0, Math.floor((ms || 0) / 1000))
     },
   },
-  methods: {
-    isCurrentRow(i) {
-      return this.busy && i === this.visibleRows.length - 1
-    },
-    isError(step) {
-      return step.event === 'tool_error' || step.event === 'error'
-    },
-    clip(text, n = 60) {
-      const s = String(text || '').replace(/\s+/g, ' ').trim()
-      return s.length > n ? s.slice(0, n) + '…' : s
-    },
-    /** 把一条步骤翻译成用户看得懂的一句话 */
-    describeStep(step) {
-      const p = (step && step.payload) || {}
-      switch (step.event) {
-        case 'thinking':
-          return this.describeThinking(p)
-        case 'plan': {
-          const tasks = Array.isArray(p.tasks) ? p.tasks : []
-          const names = tasks
-            .map((t) => (t && (t.type || t.tool)) || '')
-            .filter(Boolean)
-          const intent = INTENT_LABELS[p.intent] || p.intent || '—'
-          const skill = p.skill ? `技能「${p.skill}」` : '不用技能'
-          const body = names.length ? `（${names.join('、')}）` : ''
-          return `规划完成：${intent} · ${skill} · ${tasks.length} 个工具任务${body}`
-        }
-        case 'tool_call':
-          return `调用工具 ${p.tool || '?'}${this.paramsBrief(p.params)}`
-        case 'tool_result':
-          return `${p.tool || '工具'} 已返回`
-        case 'tool_error':
-          return `${p.tool || '工具'} 执行失败：${this.clip(p.error || '未知错误', 80)}`
-        case 'goal_round':
-          return `第 ${p.round || '?'}/${p.max_rounds || '?'} 轮${p.plan_detail ? '：' + this.clip(p.plan_detail) : ''}`
-        case 'goal_continue':
-          return `还没做完，继续第 ${p.next_round || '?'} 轮${p.remaining ? '：' + this.clip(p.remaining) : ''}`
-        case 'goal_stop': {
-          // 正常收尾（accepted）不占一行：「工具阶段结束（…目标已达成）」那条已经说了；
-          // 只有提前停（预算用尽 / 卡住 / 做不到）才值得单独告诉用户。
-          if (!p.reason || p.reason === 'accepted') return ''
-          const label = STOP_LABELS[p.reason] || p.reason
-          return `目标循环提前结束：${label}${p.detail ? '（' + this.clip(p.detail) + '）' : ''}`
-        }
-        case 'goal_prep_only': {
-          const tools = Array.isArray(p.tools) ? p.tools.filter(Boolean) : []
-          return `只把工具准备好了${tools.length ? '（' + tools.join('、') + '）' : ''}，还没真正用上`
-        }
-        case 'subagent_spawned':
-          return `派出子智能体：${this.subagentName(p)}`
-        case 'subagent_progress':
-          return `子智能体 ${this.subagentName(p)}：${p.progress || p.status || '进行中'}`
-        case 'subagent_done':
-          return `子智能体 ${this.subagentName(p)} ${this.subagentStatus(p.status)}`
-        case 'feedback_ack':
-          return p.ok ? '反馈已记录' : '反馈没记录上'
-        case 'decision_resolved':
-          return `已按你的选择继续：${this.clip(p.choice_label || '', 60)}`
-        case 'teaching_interactive':
-          return '正在生成想确认的问题…'
-        case 'error':
-          return `出错：${this.clip(p.message || '', 80)}`
-        default:
-          return step.event || ''
-      }
-    },
-    describeThinking(p) {
-      switch (p.stage) {
-        case 'planning':
-          return '正在理解你的问题，规划要做哪些步骤'
-        case 'tools_running':
-          return `开始执行 ${p.count || 0} 个工具任务`
-        case 'synthesizing':
-          return '正在组织回答'
-        case 'chitchat':
-          return '简单对话，直接回答'
-        case 'teaching_detect':
-          return '在判断这条是不是在教我新做法'
-        case 'retry':
-          return '你要我重试上一轮'
-        case 'no_retry_history':
-          return '没有可以重试的历史'
-        case 'manage_intent':
-          return '处理技能管理类请求'
-        case 'clarifying':
-          return `需要先跟你确认需求（第 ${p.round || 1} 轮）`
-        case 'skill_dag_used':
-          return `按技能「${p.skill}」的 ${p.count || 0} 步来执行`
-        case 'dag_skip':
-          return `跳过技能步骤：${this.clip(p.issue || '')}`
-        case 'goal_loop_done':
-          return `工具阶段结束（${p.rounds || 1} 轮，${p.completed ? '目标已达成' : '目标未达成'}）`
-        case 'goal_incomplete':
-          return '目标没完全达成，回答里会如实说明'
-        default:
-          return `处理中${p.stage ? '：' + p.stage : ''}`
-      }
-    },
-    /** 工具参数太长了像一堵墙，只留前一小段 */
-    paramsBrief(params) {
-      if (!params || typeof params !== 'object' || !Object.keys(params).length) return ''
-      let text = ''
-      try { text = JSON.stringify(params) } catch { return '' }
-      return `（${this.clip(text, 60)}）`
-    },
-    subagentName(p) {
-      return p.name || this.clip(p.goal || '', 30) || p.id || '子任务'
-    },
-    subagentStatus(status) {
-      const map = {
-        done: '完成',
-        completed: '完成',
-        failed: '失败',
-        timeout: '超时',
-        blocked: '受阻',
-        running: '进行中',
-      }
-      return map[status] || status || '结束'
+  watch: {
+    busy: {
+      immediate: true,
+      handler(active) {
+        clearInterval(this.timer)
+        if (active) this.timer = setInterval(() => { this.now = Date.now() }, 1000)
+        else this.expanded = false
+      },
     },
   },
+  beforeUnmount() { clearInterval(this.timer) },
 }
 </script>
 
 <style scoped>
-.activity {
-  width: 100%;
-  max-width: 860px;
-  margin: 0 auto 18px;
-  padding: 10px 14px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  border-top-left-radius: 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  font-size: 12.5px;
-}
-.activity-row {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
-  line-height: 1.5;
-  color: var(--text-2);
-}
-.activity-dot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: var(--border-strong);
-}
-.activity-row.is-active {
-  color: var(--text);
-  font-weight: 500;
-}
-.activity-row.is-active .activity-dot {
-  background: var(--primary);
-  animation: activity-pulse 1s ease-in-out infinite;
-}
-.activity-row.tool_result .activity-dot {
-  background: var(--success);
-}
-.activity-row.is-error .activity-dot {
-  background: var(--danger);
-}
-.activity-row.is-error .activity-text {
-  color: var(--danger);
-}
-.activity-text {
-  flex: 1;
-  word-break: break-word;
-}
-.activity-more {
-  font-size: 11.5px;
-  color: var(--text-3);
-}
-.activity.is-done {
-  opacity: 0.85;
-}
-@keyframes activity-pulse {
-  0%,
-  100% {
-    opacity: 0.3;
-    transform: scale(0.8);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.15);
-  }
-}
+.activity { width: 100%; max-width: 860px; margin: 0 auto 8px; font-size: 12px; color: var(--text-2); }
+.activity.live { margin-bottom: 14px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--primary-border); border-radius: 12px; }
+.summary { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; background: none; border: 0; padding: 3px 0; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.summary:disabled { cursor: default; opacity: 1; }
+.summary:not(:disabled):hover .headline, .live .headline { color: var(--primary); }
+.headline { font-weight: 550; overflow-wrap: anywhere; }
+.live .headline { font-size: 14px; }
+.mark { display: grid; place-items: center; color: var(--success); }
+.attention .mark, .warn { color: var(--warn); }
+.spinner { width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--primary-border); border-top-color: var(--primary); animation: spin .85s linear infinite; }
+.metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.elapsed { padding-left: 9px; border-left: 1px solid var(--border); }
+.chevron { transition: transform .18s; flex-shrink: 0; }
+.open { transform: rotate(180deg); }
+.progress { display: flex; align-items: center; gap: 10px; margin: 9px 0 0 23px; font-variant-numeric: tabular-nums; }
+progress { flex: 1; max-width: 200px; height: 5px; border: none; accent-color: var(--primary); border-radius: 6px; overflow: hidden; }
+progress::-webkit-progress-bar { background: var(--surface-3); }
+progress::-webkit-progress-value { background: var(--primary); transition: width .25s; }
+.hint { margin: 9px 0 0 23px; line-height: 1.6; }
+.timeline { margin: 7px 0 0 7px; list-style: none; padding: 0 0 0 15px; border-left: 1px solid var(--border); }
+li { position: relative; line-height: 1.6; padding: 3px 0; overflow-wrap: anywhere; }
+.dot { position: absolute; top: 10px; left: -19px; width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); box-shadow: 0 0 0 3px var(--surface); }
+.active .dot { background: var(--primary); }
+.warn .dot { background: var(--warn); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } .chevron, progress { transition: none; } }
 </style>

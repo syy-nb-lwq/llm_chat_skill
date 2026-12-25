@@ -34,6 +34,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 from llm_chat_skill.core.runtime.events import (
@@ -45,7 +46,7 @@ from llm_chat_skill.core.runtime.events import (
 from llm_chat_skill.core.subagents.agentkit.runtime import CollaborationSession
 from llm_chat_skill.core.runtime.convergence import AttemptPolicy, make_llm_judge, reason_text, run_attempt
 from llm_chat_skill.core.runtime.budget_tree import current_budget_node, push_budget_node, reset_budget_node
-from llm_chat_skill.core.runtime.step_ledger import StepLedger
+from llm_chat_skill.core.runtime.step_ledger import StepLedger, use_ledger
 from llm_chat_skill.infra.logger import get_logger
 from llm_chat_skill.core.policy.exception_policy import downgrade
 
@@ -148,6 +149,21 @@ class TreeState:
 
 
 _tree_state: ContextVar[Optional[TreeState]] = ContextVar("dsh_tree_state", default=None)
+
+
+@contextmanager
+def delegation_scope(context, budget_node):
+    """一个目标循环内共享委派上下文，出错或取消同样恢复上层。"""
+    state = default_tree_state()
+    ctx_token = _current_context.set(context)
+    tree_token = push_tree(state)
+    budget_token = push_budget_node(budget_node)
+    try:
+        yield
+    finally:
+        reset_budget_node(budget_token)
+        _tree_state.reset(tree_token)
+        _current_context.reset(ctx_token)
 
 
 def current_tree() -> Optional[TreeState]:
@@ -570,6 +586,16 @@ class SubAgentPool:
         """单个子任务最少要多少步才值得派（来自判据参数）。"""
         return max(1, int(getattr(self._delegation_policy(), "min_child_steps", 15) or 15))
 
+    def _reserve_child_steps(self, parent, child_id: str, count: int) -> int:
+        """均分可委派步数，尽量给父节点保留一次工具调用和一次重新规划。"""
+        count = max(1, count)
+        minimum = self._min_child_steps()
+        remaining = parent.remaining()
+        # 恰好够铺开时仍允许执行，配额结算后未使用的步数会返还。
+        headroom = min(2, max(0, remaining - count * minimum))
+        want = min(self.max_steps, (remaining - headroom) // count)
+        return parent.reserve(child_id, want, 1.0, min_child_steps=minimum)
+
     def _fanout_limit(self) -> int:
         """本层最多能派几个孩子（docs/29 §5.2）。0 = 不限。
 
@@ -729,6 +755,8 @@ class SubAgentPool:
 
         builder = ContextBuilder()
         return builder.build(
+            # Manager 已按白名单注入工具签名，并在末尾提供工作区清单。
+            planner_supplies_catalog=True,
             goal=goal,
             role=role,
             agent_id=agent_id,
@@ -813,11 +841,7 @@ class SubAgentPool:
                 t.error = "委派树已满（节点数超过上限），未执行"
             elif parent_bn is not None:
                 # 均分剩余额度；不够铺开就如实拒绝（docs/29 §6.3 R4）
-                share = 1.0 / max(1, len(specs) - i)
-                granted = parent_bn.reserve(
-                    t.id, self.max_steps, share,
-                    min_child_steps=self._min_child_steps(),
-                )
+                granted = self._reserve_child_steps(parent_bn, t.id, len(specs) - i)
                 if granted <= 0:
                     t.status = STATUS_FAILED
                     t.error = f"子树额度不足（每块至少 {self._min_child_steps()} 步）"
@@ -832,13 +856,14 @@ class SubAgentPool:
             async with sem:
                 await self._run_one(task, on_event=on_event)
 
-        await asyncio.gather(*(_worker(t) for t in tasks), return_exceptions=True)
-
-        # 结算：把锁变成实付，余额还给父（docs/29 §6.3 R5）
-        for task in tasks:
-            node = getattr(task, "_budget_node", None)
-            if node is not None:
-                node.close()
+        try:
+            await asyncio.gather(*(_worker(t) for t in tasks), return_exceptions=True)
+        finally:
+            # 取消和超时也要归还并发子任务预留的额度。
+            for task in tasks:
+                node = getattr(task, "_budget_node", None)
+                if node is not None:
+                    node.close()
         return SubAgentReport(tasks=tasks)
 
     async def run_plan(
@@ -924,158 +949,158 @@ class SubAgentPool:
         sem = asyncio.Semaphore(self.max_concurrent)
         tasks: List[SubAgentTask] = []
 
-        async def _limited(coro):
+        from llm_chat_skill.infra.async_tasks import cancel_and_join
+
+        async def _limited(task):
             async with sem:
-                return await coro
+                return await self._run_one(task, on_event=on_event, session=session)
 
-        while pending or running:
-            for task_id, brief in list(pending.items()):
-                deps = list(getattr(brief, "depends_on", []) or [])
-                if not all(d in reports for d in deps):
-                    continue  # 上游未完成（含"正在返工"）→ 不启动
-                blocked = [d for d in deps if not _usable(reports[d])]
-                if blocked:
-                    t = SubAgentTask(goal=str(getattr(brief, "goal", "") or ""), depth=depth)
-                    t.status = STATUS_BLOCKED
-                    t.error = f"上游任务失败或不可用: {', '.join(blocked)}"
-                    self._tasks[t.id] = t
-                    tasks.append(t)
-                    packet = self._blocked_packet(task_id, t)
-                    reports[task_id] = packet
-                    session._reports[task_id] = packet
+        try:
+            while pending or running:
+                for task_id, brief in list(pending.items()):
+                    deps = list(getattr(brief, "depends_on", []) or [])
+                    if not all(d in reports for d in deps):
+                        continue  # 上游未完成（含"正在返工"）→ 不启动
+                    blocked = [d for d in deps if not _usable(reports[d])]
+                    if blocked:
+                        t = SubAgentTask(goal=str(getattr(brief, "goal", "") or ""), depth=depth)
+                        t.status = STATUS_BLOCKED
+                        t.error = f"上游任务失败或不可用: {', '.join(blocked)}"
+                        self._tasks[t.id] = t
+                        tasks.append(t)
+                        packet = self._blocked_packet(task_id, t)
+                        reports[task_id] = packet
+                        session._reports[task_id] = packet
+                        del pending[task_id]
+                        continue
+
                     del pending[task_id]
-                    continue
 
-                del pending[task_id]
+                    # --- 子树额度（docs/29 §6.3）---
+                    # 按"还剩几个待启动节点"均分，先跑完的把余额还给后面的（R5）。
+                    # 额度不足时**如实拒绝**，不静默降级成"自己干"（R4）。
+                    budget_node = None
+                    parent_bn = current_budget_node()
+                    if parent_bn is not None:
+                        budget_node = parent_bn.children.get(task_id)
+                        if budget_node is None:
+                            granted = self._reserve_child_steps(parent_bn, task_id, len(pending) + 1)
+                            if granted <= 0:
+                                t = SubAgentTask(
+                                    goal=str(getattr(brief, "goal", "") or ""),
+                                    name=task_id, depth=depth, parent_id=plan_parent_id,
+                                )
+                                t.status = STATUS_FAILED
+                                t.error = (
+                                    f"子树额度不足（每块至少 {self._min_child_steps()} 步，"
+                                    f"父节点只剩 {parent_bn.remaining()} 步）"
+                                )
+                                self._tasks[t.id] = t
+                                tasks.append(t)
+                                self.logger.warning("SubAgent", t.error)
+                                reports[task_id] = session.on_task_done(
+                                    task_id, {"error": t.error}, status=STATUS_FAILED,
+                                    attempt=session.current_attempt(task_id),
+                                    attempt_id=session.attempt_id_for(task_id),
+                                )
+                                continue
+                            budget_node = parent_bn.open_child(task_id, granted)
 
-                # --- 子树额度（docs/29 §6.3）---
-                # 按"还剩几个待启动节点"均分，先跑完的把余额还给后面的（R5）。
-                # 额度不足时**如实拒绝**，不静默降级成"自己干"（R4）。
-                budget_node = None
-                parent_bn = current_budget_node()
-                if parent_bn is not None:
-                    budget_node = parent_bn.children.get(task_id)
-                    if budget_node is None:
-                        share = 1.0 / max(1, len(pending) + 1)
-                        granted = parent_bn.reserve(
-                            task_id, self.max_steps, share,
-                            min_child_steps=self._min_child_steps(),
-                        )
-                        if granted <= 0:
-                            t = SubAgentTask(
-                                goal=str(getattr(brief, "goal", "") or ""),
-                                name=task_id, depth=depth, parent_id=plan_parent_id,
-                            )
-                            t.status = STATUS_FAILED
-                            t.error = (
-                                f"子树额度不足（每块至少 {self._min_child_steps()} 步，"
-                                f"父节点只剩 {parent_bn.remaining()} 步）"
-                            )
-                            self._tasks[t.id] = t
-                            tasks.append(t)
-                            self.logger.warning("SubAgent", t.error)
-                            reports[task_id] = session.on_task_done(
-                                task_id, {"error": t.error}, status=STATUS_FAILED,
-                                attempt=session.current_attempt(task_id),
-                                attempt_id=session.attempt_id_for(task_id),
-                            )
-                            continue
-                        budget_node = parent_bn.open_child(task_id, granted)
+                    # 首次 or 返工？—— 由 session 决定身份与简报（策略在 runtime）
+                    prepared = session.prepare_attempt(brief)
+                    if prepared is None:
+                        # 走到这说明"该重做但额度刚好用完了"（并发下配额被别人吃掉）：
+                        # 保留上一份报告当终结，不重跑、不改身份（I17）
+                        prev = session.last_report(task_id)
+                        if prev is not None:
+                            reports[task_id] = prev
+                        continue
+                    exec_brief, attempt, attempt_id = prepared
 
-                # 首次 or 返工？—— 由 session 决定身份与简报（策略在 runtime）
-                prepared = session.prepare_attempt(brief)
-                if prepared is None:
-                    # 走到这说明"该重做但额度刚好用完了"（并发下配额被别人吃掉）：
-                    # 保留上一份报告当终结，不重跑、不改身份（I17）
-                    prev = session.last_report(task_id)
-                    if prev is not None:
-                        reports[task_id] = prev
-                    continue
-                exec_brief, attempt, attempt_id = prepared
-
-                task = SubAgentTask(
-                    goal=str(getattr(exec_brief, "goal", "") or ""),
-                    name=str(getattr(exec_brief, "task_id", "") or ""),
-                    id=attempt_id,
-                    depth=depth,
-                    role=str(getattr(exec_brief, "role_id", "") or ""),
-                    parent_id=plan_parent_id,
-                )
-                # 把简报挂到 task 上：_execute 用它读 inputs / 验收标准
-                task._brief = exec_brief
-                task._budget_node = budget_node
-                task.attempt = attempt
-                task.node_id = task_id
-                # 返工不占新名额（attempt_id 变了，图节点还是同一个）
-                if not self._register_tree_node(task_id):
-                    task.status = STATUS_FAILED
-                    task.error = "委派树已满（节点数超过上限），未执行"
-                    # 上面已经为它批过额度：不释放就会锁到整个 plan 跑完，
-                    # 把后面节点的钱白占着（收尾兜底会关，但那是几十分钟之后）
-                    if budget_node is not None:
-                        budget_node.close()
-                    packet = session.on_task_done(
-                        task_id, {"error": task.error}, status=STATUS_FAILED,
-                        attempt=attempt, attempt_id=attempt_id,
+                    task = SubAgentTask(
+                        goal=str(getattr(exec_brief, "goal", "") or ""),
+                        name=str(getattr(exec_brief, "task_id", "") or ""),
+                        id=attempt_id,
+                        depth=depth,
+                        role=str(getattr(exec_brief, "role_id", "") or ""),
+                        parent_id=plan_parent_id,
                     )
-                    reports[task_id] = packet
+                    # 把简报挂到 task 上：_execute 用它读 inputs / 验收标准
+                    task._brief = exec_brief
+                    task._budget_node = budget_node
+                    task.attempt = attempt
+                    task.node_id = task_id
+                    # 返工不占新名额（attempt_id 变了，图节点还是同一个）
+                    if not self._register_tree_node(task_id):
+                        task.status = STATUS_FAILED
+                        task.error = "委派树已满（节点数超过上限），未执行"
+                        # 上面已经为它批过额度：不释放就会锁到整个 plan 跑完，
+                        # 把后面节点的钱白占着（收尾兜底会关，但那是几十分钟之后）
+                        if budget_node is not None:
+                            budget_node.close()
+                        packet = session.on_task_done(
+                            task_id, {"error": task.error}, status=STATUS_FAILED,
+                            attempt=attempt, attempt_id=attempt_id,
+                        )
+                        reports[task_id] = packet
+                        self._tasks[task.id] = task
+                        tasks.append(task)
+                        continue
                     self._tasks[task.id] = task
                     tasks.append(task)
-                    continue
-                self._tasks[task.id] = task
-                tasks.append(task)
-                coro = _limited(self._run_one(task, on_event=on_event, session=session))
-                running[attempt_id] = (task_id, task, asyncio.create_task(coro))
+                    coro = _limited(task)
+                    running[attempt_id] = (task_id, task, asyncio.create_task(coro))
 
-            if running:
-                done, _ = await asyncio.wait(
-                    [item[2] for item in running.values()],
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for fut in done:
-                    for attempt_id, (node_id, task_obj, task_fut) in list(running.items()):
-                        if task_fut is not fut:
-                            continue
-                        try:
-                            payload = fut.result()
-                        except Exception as exc:
-                            payload = {"status": STATUS_FAILED, "error": str(exc)}
-                        status = str((payload or {}).get("status") or STATUS_FAILED)
-                        attempt = max(1, int(getattr(task_obj, "attempt", 1) or 1))
-                        # 子树收尾：锁变实付、余额解冻（docs/29 §6.3 R5）。
-                        # 放在回灌之前 —— 父节点的账在结果落地前就该是对的。
-                        budget_child = getattr(task_obj, "_budget_node", None)
-                        if budget_child is not None:
-                            budget_child.close()
-                        # 上一身份：首次是节点 id 本身，之后是 node@r{N-1}
-                        prev_id = (
-                            node_id if attempt <= 2 else f"{node_id}@r{attempt - 1}"
-                        )
-                        packet = session.on_task_done(
-                            node_id, payload or {},
-                            status=status,
-                            attempt=attempt,
-                            attempt_id=attempt_id,
-                            rework_of="" if attempt <= 1 else prev_id,
-                        )
-                        del running[attempt_id]
+                if running:
+                    done, _ = await asyncio.wait(
+                        [item[2] for item in running.values()],
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for fut in done:
+                        for attempt_id, (node_id, task_obj, task_fut) in list(running.items()):
+                            if task_fut is not fut:
+                                continue
+                            try:
+                                payload = fut.result()
+                            except Exception as exc:
+                                payload = {"status": STATUS_FAILED, "error": str(exc)}
+                            status = str((payload or {}).get("status") or STATUS_FAILED)
+                            attempt = max(1, int(getattr(task_obj, "attempt", 1) or 1))
+                            # 子树收尾：锁变实付、余额解冻（docs/29 §6.3 R5）。
+                            # 放在回灌之前 —— 父节点的账在结果落地前就该是对的。
+                            budget_child = getattr(task_obj, "_budget_node", None)
+                            if budget_child is not None:
+                                budget_child.close()
+                            # 上一身份：首次是节点 id 本身，之后是 node@r{N-1}
+                            prev_id = (
+                                node_id if attempt <= 2 else f"{node_id}@r{attempt - 1}"
+                            )
+                            packet = session.on_task_done(
+                                node_id, payload or {},
+                                status=status,
+                                attempt=attempt,
+                                attempt_id=attempt_id,
+                                rework_of="" if attempt <= 1 else prev_id,
+                            )
+                            del running[attempt_id]
 
-                        if not _accepted(packet) and session.can_rework(node_id, packet):
-                            # 返工：重新排队，不写 reports → 下游继续等（§6.1）
-                            pending[node_id] = briefs_by_id[node_id]
-                        else:
-                            reports[node_id] = packet
-                        break
-            elif pending:
-                break  # 剩余都被上游失败卡住，已标 blocked
-
-        # 兜底：异常/提前退出时可能还有未结算的孩子，统一收尾（close 幂等）
-        parent_bn_final = current_budget_node()
-        if parent_bn_final is not None:
-            for tid in list(briefs_by_id):
-                child = parent_bn_final.children.get(tid)
-                if child is not None:
-                    child.close()
+                            if not _accepted(packet) and session.can_rework(node_id, packet):
+                                # 返工：重新排队，不写 reports → 下游继续等（§6.1）
+                                pending[node_id] = briefs_by_id[node_id]
+                            else:
+                                reports[node_id] = packet
+                            break
+                elif pending:
+                    break  # 剩余都被上游失败卡住，已标 blocked
+        finally:
+            await cancel_and_join(item[2] for item in running.values())
+            # 兜底：异常/提前退出时可能还有未结算的孩子，统一收尾（close 幂等）
+            parent_bn_final = current_budget_node()
+            if parent_bn_final is not None:
+                for tid in list(briefs_by_id):
+                    child = parent_bn_final.children.get(tid)
+                    if child is not None:
+                        child.close()
 
         return SubAgentReport(tasks=tasks)
 
@@ -1219,7 +1244,7 @@ class SubAgentPool:
                 return
             if ledger.max_steps > 0:
                 ledger.max_steps = min(ledger.max_steps, max(1, room))
-            ledger.on_step = tree_node.consume
+            ledger.bind_tree(tree_node)
 
         # --- 该不该拆（docs/29 §4）---
         decision = self._assess_delegation(task, role, ledger)
@@ -1247,6 +1272,7 @@ class SubAgentPool:
             )
 
         findings: List[str] = []
+        text_answer = ""
         goal_text = task.goal
         brief = getattr(task, "_brief", None)
         checks = list(getattr(brief, "checks", None) or [])
@@ -1314,7 +1340,30 @@ class SubAgentPool:
 
         async def _run(plan) -> Dict[str, Any]:
             """一个 cycle 的执行：过滤越权工具 → 转 ToolTask → 跑 DAG。"""
+            nonlocal text_answer
             tasks = list(getattr(plan, "tool_tasks", []) or [])
+            if getattr(plan, "decision_request", None):
+                return {}
+            if (
+                not tasks and not checks and not findings and not text_answer
+                and (getattr(plan, "intent_slots", None) or {}).get("mode") == "text"
+                and getattr(plan, "intent", None) == "task"
+                and ledger.can_start(tools=False)
+            ):
+                # 纯文本任务无需 DAG，但必须实际产出答案，不能拿计划说明充当回执。
+                ledger.record_llm("subagent_answer")
+                task.progress = "正在生成子任务结论"
+                await self._emit(on_event, EV_SUBAGENT_PROGRESS, task)
+                reply = await manager.llm.chat([
+                    {"role": "system", "content": (
+                        "只完成分配给你的目标，遵守范围与格式。只依据任务提供的信息独立给出可核对的结果，保留必要的单位与限制。"
+                        "不调用工具，不假装执行动作。信息不足或需要工具时只回复 NO_RESULT。"
+                    )},
+                    {"role": "user", "content": goal_text},
+                ], temperature=0)
+                if isinstance(reply, str) and reply.strip() and reply.strip() != "NO_RESULT":
+                    text_answer = reply.strip()
+                return {}
             # 过滤越权/递归工具
             tasks = [t for t in tasks if (t or {}).get("type") not in blocked_tools]
             if not tasks:
@@ -1344,7 +1393,10 @@ class SubAgentPool:
             if not planned:
                 return {}
 
-            results = await learning.execute_dag(planned)
+            before = ledger.tool_steps
+            with use_ledger(ledger):
+                results = await learning.execute_dag(planned)
+            billed = ledger.tool_steps != before
 
             for tid, res in (results or {}).items():
                 ttype = next(
@@ -1353,10 +1405,12 @@ class SubAgentPool:
                 if ttype and ttype not in task.tool_calls:
                     task.tool_calls.append(ttype)
                 ok = bool(getattr(res, "success", False))
-                ledger.record_tool(
-                    str(ttype or tid), ok=ok,
-                    detail="" if ok else str(getattr(res, "error", ""))[:120],
-                )
+                attempts = (getattr(res, "meta", None) or {}).get("attempts", 1)
+                if not billed and ledger.can_start() and attempts:
+                    ledger.record_tool(
+                        str(ttype or tid), ok=ok,
+                        detail="" if ok else str(getattr(res, "error", ""))[:120],
+                    )
                 # 子树的账（docs/29 §7.1）：派过谁、谁失败，必须落在父节点上，
                 # 否则 `_to_packet` 无从判断"这结论是汇总来的还是编的"。
                 # **不看 ok**：全部子任务都失败时 ok=False，但"派过、且都挂了"
@@ -1384,8 +1438,7 @@ class SubAgentPool:
         def _fallback(_results, plan) -> bool:
             """没有断言时的旧语义（保持兼容，也让 legacy 开关可回退）。
 
-            规划层认为"不需要工具" = 它要直接给结论，算完成 ——
-            这是旧代码 `if not tasks: DONE` 的等价物。
+            没有动作时结束循环，收尾阶段还会核实是否真的产出了结论。
             有断言时这条不参与（L1 说了算）。
 
             多一条（docs/29 §8.1 走向 b / K4）：有子任务失败、自己还剩步数，
@@ -1421,9 +1474,17 @@ class SubAgentPool:
         task.rounds = outcome.cycles
         task.stop_reason = outcome.stop_reason
         task.checks = [c.to_dict() for c in outcome.checks]
-        task.result = self._compose(findings) or _reason_line(outcome)
+        if outcome.status == "ok" and not (text_answer or findings or task.checks):
+            task.status = STATUS_FAILED
+            task.stop_reason = "cannot"
+            task.error = "子任务没有返回可用结论"
+            task.result = task.error
+            task.progress = "未交付结果"
+            return
+        task.result = text_answer or self._compose(findings) or _reason_line(outcome)
         if outcome.status == "ok":
             task.status = STATUS_DONE
+            task.progress = "已完成"
         elif outcome.status == "partial":
             task.status = STATUS_PARTIAL
         else:

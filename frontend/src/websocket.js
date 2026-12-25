@@ -12,7 +12,8 @@ class WsService {
     this.ws = null
     this.handlers = {}
     // connId: 客户端自带的 topic 句柄,只用于消息路由(C-01:身份由服务端签发)
-    this.clientId = this._loadOrCreateClientId()
+    this.clientId = this._genUid()
+    this.initRequest = ''
     // session: 服务端签发的 {client_id, session_id}
     this.session = null
     this.connected = false
@@ -25,19 +26,6 @@ class WsService {
     this._pendingCalls = new Map()
     // 订阅的 topic
     this._subscribedTopics = new Set()
-  }
-
-  _loadOrCreateClientId() {
-    let cid = localStorage.getItem('skill_agent_client_id')
-    if (!cid) {
-      cid = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-        const r = (Math.random() * 16) | 0
-        const v = c === 'x' ? r : (r & 0x3) | 0x8
-        return v.toString(16)
-      })
-      localStorage.setItem('skill_agent_client_id', cid)
-    }
-    return cid
   }
 
   // 上次用过的 session_id:重连时带上,服务端据此恢复会话
@@ -70,6 +58,7 @@ class WsService {
     this._isManualClose = false
 
     try {
+      this.clientId = this._genUid()
       this.ws = new WebSocket(`${WS_BASE}/pubsub`)
 
       this.ws.onopen = async () => {
@@ -83,7 +72,7 @@ class WsService {
 
           // 触发 init topic (服务端订阅了 init/*)
           // 带上 session_id:服务端据此恢复上次的会话(会话内容全量保留)
-          await this._init(this._loadSessionId())
+          await this._init(this.session?.session_id || this._loadSessionId())
 
           // 注意:这里不 emit('connected')。
           // 'connected' 事件等服务端签发身份后再发。
@@ -138,6 +127,7 @@ class WsService {
               console.log('[WS] Event:', eventName, eventPayload)
               // 服务端签发的会话身份（本地单用户，无令牌）
               if (eventName === 'connected' && eventPayload?.session_id) {
+                if (eventPayload.request_id && eventPayload.request_id !== this.initRequest) return
                 this.session = {
                   client_id: eventPayload.client_id,
                   session_id: eventPayload.session_id,
@@ -270,9 +260,10 @@ class WsService {
    * 抽成方法是因为它现在有两个调用点：首次连接（onopen）和切换会话。
    */
   _init(sessionId = '') {
+    this.initRequest = this._genUid()
     return this._call('publish', {
       topics: [`init/${this.clientId}`],
-      data: { client_id: this.clientId, session_id: sessionId },
+      data: { client_id: this.clientId, session_id: sessionId, request_id: this.initRequest },
       sync: false,
     })
   }
@@ -291,7 +282,7 @@ class WsService {
   // 发布到 topic
   _publish(topic, data) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      this.pendingMessages.push({ topic, data })
+      this.pendingMessages.push({ action: topic.split('/')[0], data, sessionId: this.session?.session_id })
       return
     }
     this._call('publish', { topics: [topic], data, sync: false }).catch(e => {
@@ -303,7 +294,9 @@ class WsService {
   _flushPending() {
     while (this.pendingMessages.length > 0) {
       const msg = this.pendingMessages.shift()
-      this._publish(msg.topic, msg.data)
+      if (msg.sessionId === this.session?.session_id && msg.action !== 'cancel') {
+        this._publish(`${msg.action}/${this.clientId}`, msg.data)
+      }
     }
   }
 
@@ -371,6 +364,10 @@ class WsService {
     return this._init(sid)
   }
 
+
+  cancelTurn() {
+    if (this.connected) this._publish(`cancel/${this.clientId}`, {})
+  }
 
   // 回答反馈(👍/👎):自演化最可靠的质量信号。
   // execution_id 来自 message_final 事件,标识"对哪一条回答"的评价。

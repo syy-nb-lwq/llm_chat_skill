@@ -8,7 +8,7 @@
 {"input": "把版本回滚到 1.0.0", "label": "manage", "layer": "L0"}
 {"input": "技能详情给我看看", "label": "manage", "layer": "L0"}
 {"input": "show me skills", "label": "manage", "layer": "L0"}
-{"input": "教我一种排查线上问题的方法", "label": "teach", "layer": "L0"}
+{"input": "教我一种排查线上问题的方法", "label": "task", "layer": "L1", "note": "用户向助手求教，不提供可复用流程"}
 {"input": "记住:以后做日报按三段式来", "label": "teach", "layer": "L0"}
 {"input": "以后每次发布前都要先跑一遍回归", "label": "teach", "layer": "L0"}
 {"input": "重新来一次", "label": "retry", "layer": "L0"}
